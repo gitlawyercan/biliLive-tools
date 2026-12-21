@@ -36,6 +36,10 @@ jobs:
       #   if: startsWith(matrix.os, 'windows')
       #   run: node ./scripts/github-ci-pnpm-update.js
 
+      - name: Fix node-gyp permissions (macOS)
+        if: runner.os == 'macOS'
+        run: find "$HOME/setup-pnpm" -name "gyp_main.py" -exec chmod +x {} +
+
       - name: Install dependencies
         run: pnpm ci
 
