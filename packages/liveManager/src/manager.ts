@@ -692,7 +692,9 @@ export function createRecorderManager<
 
         // 错峰启动：每个 provider 首次检查前随机等待 0~15 秒（不超过检查间隔），
         // 避免多个平台/多个实例在同一秒齐发请求。
-        const stagger = Math.round(Math.random() * Math.min(providerConfig.autoCheckInterval, 15000));
+        const stagger = Math.round(
+          Math.random() * Math.min(this.getProviderCheckConfig(providerId).autoCheckInterval, 15000),
+        );
         const startTimer = setTimeout(() => {
           checkLoopTimers.delete(providerId);
           void checkLoop();
