@@ -6,13 +6,11 @@ on:
       - "*"
   workflow_dispatch:
 
-permissions:
-  contents: read
-  id-token: write
-
 jobs:
   publish-npm:
     runs-on: ubuntu-22.04
+    env:
+      NODE_AUTH_TOKEN: ${{ secrets.NPM_TOKEN }}
 
     steps:
       - name: Check out Git repository
@@ -29,6 +27,10 @@ jobs:
           node-version-file: ".node-version"
           cache: "pnpm"
 
+      - name: Configure npm authentication
+        if: env.NODE_AUTH_TOKEN != ''
+        run: echo "//registry.npmjs.org/:_authToken=${NODE_AUTH_TOKEN}" > ~/.npmrc
+
       - name: Install dependencies
         run: pnpm install
 
@@ -39,5 +41,6 @@ jobs:
         run: pnpm run --filter bililive-cli build
 
       - name: Publish to npm
+        if: env.NODE_AUTH_TOKEN != ''
         shell: bash
         run: pnpm publish --filter=huya-danma-listener --filter douyin-danma-listener --filter bililive-cli --filter @bililive-tools/* --access public --no-git-checks
