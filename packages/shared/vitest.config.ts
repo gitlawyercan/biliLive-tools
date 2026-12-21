@@ -8,6 +8,8 @@ const setupFilesPath = path.resolve(__dirname, "./test/setup-mocks.ts");
 
 export default defineConfig({
   test: {
+    // 多架构镜像构建时 arm64 通过 QEMU 模拟运行，I/O 和大文件相关用例会明显变慢
+    testTimeout: 30000,
     typecheck: {
       tsconfig: "tsconfig.vitest.json",
     },
