@@ -76,6 +76,7 @@ export const recorderNoGlobalFollowFields: Array<
   "recorderType",
   "cookie",
   "cookieMode",
+  "cookiePool",
   "proxy",
   "doubleScreen",
   "useServerTimestamp",
