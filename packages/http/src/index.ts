@@ -19,6 +19,7 @@ import recocderRouter, { handleRecorderUpgrade } from "./routes/recorder.js";
 import { handleMonitorDanmaUpgrade } from "./routes/monitorDanma.js";
 import biliRouter from "./routes/bili.js";
 import douyuRouter from "./routes/douyu.js";
+import loginRouter from "./routes/login.js";
 import taskRouter from "./routes/task.js";
 import assetsRouter from "./routes/assets.js";
 import videoRouter from "./routes/video.js";
@@ -114,6 +115,7 @@ export async function serverStart(
   app.use(recocderRouter.routes());
   app.use(biliRouter.routes());
   app.use(douyuRouter.routes());
+  app.use(loginRouter.routes());
   app.use(taskRouter.routes());
   app.use(videoRouter.routes());
   app.use(recordHistoryRouter.routes());

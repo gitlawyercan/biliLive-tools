@@ -19,6 +19,16 @@ import type {
 import { getInfo, getStream } from "./stream.js";
 import { singleton } from "./utils.js";
 import { resolveShortURL, parseUser } from "./douyin_api.js";
+import {
+  LIMIT_STOP_REASON,
+  isExhausted,
+  onSegmentEnd,
+  onSegmentStart,
+  shouldProbeNow,
+  syncSession,
+} from "./maxDuration.js";
+import { getActiveCookie, reportCookieFailure, reportCookieSuccess } from "./cookiePool.js";
+import { isRiskControlError, isUifidRiskError } from "./riskControl.js";
 
 import DouYinDanmaClient from "douyin-danma-listener";
 import { listenDanmaMessages } from "./danmaMessages.js";
@@ -49,14 +59,14 @@ function createRecorder(opts: RecorderCreateOpts): Recorder {
     },
     async subscribeComments(listener: (message: Message) => void) {
       const info = await getInfo(this.channelId, {
-        auth: this.cookieMode === "danma" ? undefined : this.auth,
+        auth: this.cookieMode === "danma" ? undefined : getActiveCookie(this),
         api: this.api as APIType,
         uid: this.uid,
       });
       if (!info.living || !info.liveId) throw new Error("直播间未开播，无法订阅弹幕");
 
       const client = new DouYinDanmaClient(info.liveId, {
-        cookie: this.cookieMode === "stream" ? undefined : this.auth,
+        cookie: this.cookieMode === "stream" ? undefined : getActiveCookie(this),
       });
       const messages = listenDanmaMessages(
         client,
@@ -90,7 +100,7 @@ function createRecorder(opts: RecorderCreateOpts): Recorder {
     async getLiveInfo() {
       const channelId = this.channelId;
       const info = await getInfo(channelId, {
-        auth: this.cookieMode === "danma" ? undefined : this.auth,
+        auth: this.cookieMode === "danma" ? undefined : getActiveCookie(this),
         uid: this.uid,
       });
       return {
@@ -105,7 +115,7 @@ function createRecorder(opts: RecorderCreateOpts): Recorder {
         streamPriorities: this.streamPriorities,
         sourcePriorities: this.sourcePriorities,
         strictQuality: false,
-        auth: this.cookieMode === "danma" ? undefined : this.auth,
+        auth: this.cookieMode === "danma" ? undefined : getActiveCookie(this),
         formatPriorities: this.formatPriorities,
         doubleScreen: this.doubleScreen,
         api: this.api as APIType,
@@ -133,20 +143,66 @@ function createRecorder(opts: RecorderCreateOpts): Recorder {
 const ffmpegOutputOptions: string[] = [];
 const ffmpegInputOptions: string[] = ["-rw_timeout", "10000000", "-timeout", "10000000"];
 
+// 房间级冷却退避：连续多轮检查失败后跳过若干轮，避免"整轮全打、越打越糟"。
+// 手动开始录制不受冷却限制。
+const roomCooldownMap = new Map<string, { consecutiveFailures: number; skipUntil: number }>();
+const ROOM_COOLDOWN_THRESHOLD = 3;
+/** 以默认检查间隔估算"轮"的时长（录制器无法直接感知调度间隔） */
+const ROOM_ROUND_MS = 120_000;
+
+function recordRoomCheckFailure(channelId: string): void {
+  const entry = roomCooldownMap.get(channelId) ?? { consecutiveFailures: 0, skipUntil: 0 };
+  entry.consecutiveFailures++;
+  if (entry.consecutiveFailures >= ROOM_COOLDOWN_THRESHOLD) {
+    const rounds = entry.consecutiveFailures >= ROOM_COOLDOWN_THRESHOLD * 2 ? 5 : 2;
+    entry.skipUntil = Date.now() + rounds * ROOM_ROUND_MS;
+    console.warn(
+      `[DouYin][房间冷却] ${channelId} 连续 ${entry.consecutiveFailures} 轮检查失败，` +
+        `冷却约 ${Math.round((entry.skipUntil - Date.now()) / 1000)}s 后恢复`,
+    );
+  }
+  roomCooldownMap.set(channelId, entry);
+}
+
 const checkLiveStatusAndRecord: Recorder["checkLiveStatusAndRecord"] = async function ({
   getSavePath,
   banLiveId,
   isManualStart,
   streamRetryHint,
 }) {
+  // 额度用尽后的降频闸门。必须放在 getInfo() 之前，否则每个检查周期
+  // 仍会发一次请求。手动开始时放行，保证用户手点「开始录制」能立即生效。
+  if (!isManualStart && isExhausted(this) && !shouldProbeNow(this.id)) {
+    this.tempStopIntervalCheck = true;
+    return null;
+  }
+
+  // 房间级冷却：连续多轮检查失败后跳过本轮（手动开始不受限）
+  if (!isManualStart) {
+    const cooldown = roomCooldownMap.get(this.channelId);
+    if (cooldown && Date.now() < cooldown.skipUntil) {
+      this.tempStopIntervalCheck = true;
+      return null;
+    }
+  }
+
+  const activeCookie = this.cookieMode === "danma" ? undefined : getActiveCookie(this);
+
   // 如果已经在录制中,只在需要检查标题关键词时才获取最新信息
   if (this.recordHandle != null) {
+    // 单场时长上限兜底。主停止由 onSegmentStart 的定时器负责，
+    // 这里用于应对定时器被系统挂起或节流的情况。
+    if (isExhausted(this)) {
+      await this.recordHandle.stop(LIMIT_STOP_REASON);
+      return null;
+    }
+
     const shouldStop = await utils.checkTitleKeywordsWhileRecording(
       this,
       isManualStart,
       (channelId) =>
         getInfo(channelId, {
-          auth: this.cookieMode === "danma" ? undefined : this.auth,
+          auth: this.cookieMode === "danma" ? undefined : getActiveCookie(this),
           api: this.api as APIType,
           uid: this.uid,
         }),
@@ -163,14 +219,35 @@ const checkLiveStatusAndRecord: Recorder["checkLiveStatusAndRecord"] = async fun
   let isLiveRadio = false;
   try {
     const liveInfo = await getInfo(this.channelId, {
-      auth: this.cookieMode === "danma" ? undefined : this.auth,
+      auth: this.cookieMode === "danma" ? undefined : getActiveCookie(this),
       api: this.api as APIType,
       uid: this.uid,
     });
     this.liveInfo = liveInfo;
     isLiveRadio = liveInfo.isLiveRadio;
+    // 检查成功即清零房间失败计数与当前 Cookie 的失败记录
+    roomCooldownMap.delete(this.channelId);
+    reportCookieSuccess(this.id, activeCookie);
     this.emit("stateChange", { state: "idle" });
+
+    // 场次边界同步：下播 / 换场次 → 重置额度；手动开始 → 重新授予额度。
+    // 录制中不会执行到这里（前面已 early return），正好符合「录制中不重置额度」。
+    syncSession({
+      recorderId: this.id,
+      liveId: liveInfo.liveId,
+      living: liveInfo.living,
+      isManualStart,
+    });
   } catch (error) {
+    recordRoomCheckFailure(this.channelId);
+    if (activeCookie && isRiskControlError(error)) {
+      reportCookieFailure(this, activeCookie, error);
+      if (isUifidRiskError(error)) {
+        console.warn(
+          "[DouYin][UIFID] 当前 Cookie 缺少 UIFID/Argus 设备信息，建议在浏览器重新登录后更新 Cookie",
+        );
+      }
+    }
     this.emit("stateChange", {
       state: "check-error",
       msg: `检查失败，` + (error instanceof Error ? error.message : String(error)),
@@ -178,7 +255,9 @@ const checkLiveStatusAndRecord: Recorder["checkLiveStatusAndRecord"] = async fun
     throw error;
   }
 
-  if (this.liveInfo.liveId && this.liveInfo.liveId === banLiveId) {
+  // 本场额度已用尽 —— 与「被 ban」等效：停掉本场检查，等下一场。
+  // 下一场开播时场次变化，额度会被 syncSession 重置。
+  if (isExhausted(this) || (this.liveInfo.liveId && this.liveInfo.liveId === banLiveId)) {
     this.tempStopIntervalCheck = true;
   } else {
     this.tempStopIntervalCheck = false;
@@ -204,7 +283,7 @@ const checkLiveStatusAndRecord: Recorder["checkLiveStatusAndRecord"] = async fun
       streamPriorities: this.streamPriorities,
       sourcePriorities: this.sourcePriorities,
       strictQuality: strictQuality,
-      auth: this.cookieMode === "danma" ? undefined : this.auth,
+      auth: this.cookieMode === "danma" ? undefined : getActiveCookie(this),
       formatPriorities: this.formatPriorities,
       doubleScreen: this.doubleScreen,
       api: this.api as APIType,
@@ -224,6 +303,9 @@ const checkLiveStatusAndRecord: Recorder["checkLiveStatusAndRecord"] = async fun
     if (utils.checkTitleKeywordsBeforeRecord(this.liveInfo.title, this, isManualStart)) return null;
   } catch (err) {
     if (qualityRetryLeft > 0) await this.cache.set("qualityRetryLeft", qualityRetryLeft - 1);
+    if (activeCookie && isRiskControlError(err)) {
+      reportCookieFailure(this, activeCookie, err);
+    }
 
     this.emit("stateChange", {
       state: "check-error",
@@ -282,7 +364,7 @@ const checkLiveStatusAndRecord: Recorder["checkLiveStatusAndRecord"] = async fun
     onEnd,
     async () => {
       const info = await getInfo(this.channelId, {
-        auth: this.cookieMode === "danma" ? undefined : this.auth,
+        auth: this.cookieMode === "danma" ? undefined : getActiveCookie(this),
       });
       return info;
     },
@@ -322,7 +404,7 @@ const checkLiveStatusAndRecord: Recorder["checkLiveStatusAndRecord"] = async fun
   });
 
   const client = new DouYinDanmaClient(this.liveInfo.liveId, {
-    cookie: this.cookieMode === "stream" ? undefined : this.auth,
+    cookie: this.cookieMode === "stream" ? undefined : getActiveCookie(this),
   });
   const messages = listenDanmaMessages(
     client,
@@ -419,6 +501,8 @@ const checkLiveStatusAndRecord: Recorder["checkLiveStatusAndRecord"] = async fun
     }
     this.usedStream = undefined;
     this.usedSource = undefined;
+    // 录制段结束，把本段实际时长累加进单场额度
+    onSegmentEnd(this);
     this.emit("RecordStop", { recordHandle: this.recordHandle, reason });
     this.recordHandle = undefined;
     this.liveInfo = undefined;
@@ -438,6 +522,9 @@ const checkLiveStatusAndRecord: Recorder["checkLiveStatusAndRecord"] = async fun
     cut,
   };
   this.emit("RecordStart", this.recordHandle);
+
+  // 记录本段起点，并按剩余额度装精确停止定时器
+  onSegmentStart(this);
 
   return this.recordHandle;
 };

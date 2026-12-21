@@ -109,6 +109,10 @@ export default class RecorderConfig {
           } else if (setting.providerId === "TikTok") {
             return get(globalConfig, "tiktok.cookie");
           }
+        } else if (key === "cookiePool") {
+          if (setting.providerId === "DouYin") {
+            return get(globalConfig, "douyin.cookiePool") ?? "";
+          }
         } else if (key === "cookieMode") {
           if (setting.providerId === "DouYin") {
             return get(globalConfig, "douyin.cookieMode");
@@ -242,6 +246,19 @@ export default class RecorderConfig {
       saveCover: getValue("saveCover") ?? false,
       convert2Mp4: getValue("convert2Mp4") ?? false,
       segment: getValue("segment") ?? 90,
+      // 抖音单场录制时长上限（分钟）。该字段在 noGlobalFollowFields 中，
+      // 因此 getValue 会返回本房间自己的值；未配置时兜底为 0（不限制）。
+      // 兼容旧版按「小时」存储的 douyinMaxRecordHours：仅在新字段不存在时
+      // 读旧值 ×60 自动迁移；显式保存的 null/0 表示不限制，不做迁移。
+      douyinMaxRecordMinutes: (() => {
+        const settingRecord = setting as unknown as Record<string, any>;
+        const value = getValue("douyinMaxRecordMinutes") ?? settingRecord.douyinMaxRecordMinutes;
+        if (value !== undefined && value !== null) return Number(value) || 0;
+        const legacyHours = Number(
+          getValue("douyinMaxRecordHours") ?? settingRecord.douyinMaxRecordHours,
+        );
+        return Number.isFinite(legacyHours) && legacyHours > 0 ? legacyHours * 60 : 0;
+      })(),
       uid: uid,
       qualityRetry: getValue("qualityRetry") ?? 0,
       videoFormat: getValue("videoFormat") ?? "auto",
@@ -249,6 +266,7 @@ export default class RecorderConfig {
       recorderType: getValue("recorderType") ?? "ffmpeg",
       auth: auth,
       cookieMode: getValue("cookieMode") ?? "all",
+      cookiePool: getValue("cookiePool") ?? "",
       useM3U8Proxy: getValue("useM3U8Proxy") ?? false,
       customHost: getValue("customHost"),
       segmentOnTitleChange: getValue("segmentOnTitleChange") ?? false,

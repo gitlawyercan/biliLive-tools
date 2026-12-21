@@ -79,6 +79,7 @@ export const recorderNoGlobalFollowFields: Array<
   "proxy",
   "doubleScreen",
   "useServerTimestamp",
+  "douyinMaxRecordMinutes",
 ];
 
 // 通用预设
@@ -429,6 +430,8 @@ interface DouyinRecorderConfig extends RecorderCheckConfig {
   quality: "origin" | "uhd" | "hd" | "sd" | "ld" | "ao" | "real_origin";
   /** 抖音cookie */
   cookie: string;
+  /** 抖音多 Cookie 池（每行一条 Cookie；非空时优先于上方单 Cookie） */
+  cookiePool?: string;
   /** Cookie 使用范围，默认为全部 */
   cookieMode: "all" | "stream" | "danma";
   /** 流格式 */
@@ -458,6 +461,18 @@ export interface GlobalRecorder {
   savePath: string;
   /** 命名规则 */
   nameRule: string;
+  /**
+   * 是否启用「按批次日期归类录制文件夹」
+   *
+   * 开启后可在命名规则里使用 {batch} 等占位符，把一场直播的文件归入
+   * 「2026年10月7日第二批」这样的目录。批次以**录制开始时间**判定：
+   * 第一批 [第一批起始, 第二批起始)，第二批 [第二批起始, 次日第一批起始) 且归属前一天。
+   */
+  timeBatchEnabled?: boolean;
+  /** 第一批起始时间，如 06:00 */
+  timeBatchFirstStart?: string;
+  /** 第二批起始时间，如 17:00 */
+  timeBatchSecondStart?: string;
   /** 自动录制 */
   autoRecord: boolean;
   /** 检查间隔 */
@@ -557,6 +572,12 @@ export interface Recorder {
   saveSCDanma?: boolean;
   /**分段时长，单位分钟 */
   segment?: string;
+  /**
+   * 抖音单场录制时长上限，单位分钟。
+   * 小于等于 0 或留空表示不限制。
+   * 录满后本场不再录制，下场直播重新计算。当前仅抖音平台生效。
+   */
+  douyinMaxRecordMinutes?: number;
   /** 账号 */
   uid?: number | string;
   /** 保存封面 */
@@ -591,6 +612,8 @@ export interface Recorder {
   weight: number;
   /** 平台 Cookie */
   cookie?: string;
+  /** 抖音多 Cookie 池（每行一条） */
+  cookiePool?: string;
   /** 抖音 Cookie 使用范围 */
   cookieMode?: DouyinRecorderConfig["cookieMode"];
   /** 请求和录制使用的代理 */

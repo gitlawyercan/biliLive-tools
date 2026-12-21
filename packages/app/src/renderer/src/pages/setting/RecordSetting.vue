@@ -50,6 +50,31 @@
           <n-form-item>
             <template #label>
               <Tip
+                text="批次归类"
+                tip="按<b>录制开始时间</b>把录制文件归入「2026年10月7日第二批」这样的文件夹。<br/><b>开启后会自动在保存根目录下挂一层批次目录，不需要改动现有文件命名规则</b>（文件名保持原样）。<br/>第一批 = [第一批起始, 第二批起始)，归属日 = 当天；第二批 = [第二批起始, 次日第一批起始)，归属日 = 前一天。<br/>例如第一批 06:00、第二批 17:00：10月7日17点至10月8日6点之间开始录制的直播 → 10月7日第二批；10月8日6点至17点开始 → 10月8日第一批，跨年同理回退到上一年。<br/>一场直播无论录多久、是否跨批次边界或午夜，都只会落在同一个批次文件夹里。<br/>两个时间填反时会自动按「早的为第一批、晚的为第二批」纠正。<br/>若命名规则里已自行写了 {batch}，则不再自动插入，由你决定批次目录的层级位置。"
+              ></Tip>
+            </template>
+            <div style="display: flex; align-items: center; flex-wrap: wrap; gap: 8px">
+              <n-switch v-model:value="config.recorder.timeBatchEnabled" />
+              <template v-if="config.recorder.timeBatchEnabled">
+                <n-time-picker
+                  v-model:formatted-value="config.recorder.timeBatchFirstStart"
+                  format="HH:mm"
+                  style="width: 130px"
+                />
+                <span>至</span>
+                <n-time-picker
+                  v-model:formatted-value="config.recorder.timeBatchSecondStart"
+                  format="HH:mm"
+                  style="width: 130px"
+                />
+                <span style="color: #999">第一批起始 ~ 第二批起始（左侧为 06:00、右侧为 17:00 时，17 点至次日 6 点开录的直播归入前一天的第二批）</span>
+              </template>
+            </div>
+          </n-form-item>
+          <n-form-item>
+            <template #label>
+              <Tip
                 :tip="textInfo.common.checkInterval.tip"
                 :text="textInfo.common.checkInterval.text"
               ></Tip>
@@ -561,13 +586,26 @@
               show-password-on="click"
             />
             <n-button
-              v-if="!isWeb"
               type="primary"
               style="margin-left: 10px"
               @click="douyinLogin"
               title="登录后退出即可获取cookie"
               >登录</n-button
             >
+          </n-form-item>
+          <n-form-item>
+            <template #label>
+              <Tip
+                text="Cookie 池"
+                tip="可选，每行一条抖音 Cookie。填写后优先按房间从池中轮选，遇到风控/失效自动冷却并切换下一条；留空则使用上方单 Cookie。"
+              ></Tip>
+            </template>
+            <n-input
+              v-model:value="config.recorder.douyin.cookiePool"
+              type="textarea"
+              :autosize="{ minRows: 2, maxRows: 6 }"
+              placeholder="每行一条 Cookie，可包含 # 注释"
+            />
           </n-form-item>
           <n-form-item>
             <template #label>
@@ -815,6 +853,39 @@
         </n-tab-pane>
       </n-tabs>
     </n-form>
+
+    <n-modal v-model:show="qrLogin.show" :mask-closable="false" auto-focus>
+      <n-card
+        style="width: 360px"
+        :bordered="false"
+        size="huge"
+        role="dialog"
+        aria-modal="true"
+        title="抖音扫码登录（CDP）"
+      >
+        <div style="text-align: center">
+          <template v-if="qrLogin.status === 'completed'">
+            <h3>登录成功，点击保存使 Cookie 生效</h3>
+          </template>
+          <template v-else-if="qrLogin.img">
+            <img :src="qrLogin.img" style="width: 240px; height: 240px" alt="二维码" />
+            <p style="margin-top: 8px">{{ qrLogin.text || "请使用抖音 App 扫描二维码" }}</p>
+          </template>
+          <template v-else>
+            <n-spin size="medium" />
+            <p style="margin-top: 8px">{{ qrLogin.text || "正在获取二维码..." }}</p>
+          </template>
+        </div>
+        <template #footer>
+          <div class="footer">
+            <n-button v-if="qrLogin.status === 'expired'" @click="refreshQrLogin">
+              重新获取
+            </n-button>
+            <n-button class="btn" @click="qrLogin.show = false">取消</n-button>
+          </div>
+        </template>
+      </n-card>
+    </n-modal>
   </div>
 </template>
 
@@ -825,6 +896,7 @@ import { useBreakpoints } from "@renderer/hooks";
 import { showDirectoryDialog } from "@renderer/utils/fileSystem";
 import { useUserInfoStore, useDouyuUserStore } from "@renderer/stores";
 import { useConfirm } from "@renderer/hooks";
+import { loginApi } from "@renderer/apis";
 import {
   biliQualityOptions,
   douyuQualityOptions,
@@ -873,7 +945,7 @@ const selectFolder = async () => {
   if (!file) return;
   config.value.recorder.savePath = file;
 };
-const titleList = ref([
+const baseTitleList = [
   {
     value: "{platform}",
     label: "平台",
@@ -922,7 +994,19 @@ const titleList = ref([
     value: "{ms}",
     label: "毫秒",
   },
-]);
+];
+// 批次相关占位符只在开启批次归类后展示，避免误用
+const batchTitleList = [
+  { value: "{batch}", label: "批次文件夹名，如 2026年10月7日第二批" },
+  { value: "{batchName}", label: "批次名，如 第一批 / 第二批" },
+  { value: "{batchIndex}", label: "批次序号，如 1 / 2" },
+  { value: "{batchYear}", label: "批次归属日年份，如 2026" },
+  { value: "{batchMonth}", label: "批次归属日月份，如 10" },
+  { value: "{batchDate}", label: "批次归属日日期，如 7" },
+];
+const titleList = computed(() =>
+  config.value.recorder.timeBatchEnabled ? [...baseTitleList, ...batchTitleList] : baseTitleList,
+);
 const titleTip = computed(() => {
   const base = `<b>谨慎修改，可能会导致无法录制</b><br/>支持ejs引擎，更多参数见文档<br/>`;
   return titleList.value
@@ -1008,9 +1092,106 @@ const douyinLogin = async () => {
   const status = await confirmCookieLoginRisk("抖音");
   if (!status) return;
 
+  if (isWeb.value) {
+    openQrLogin();
+    return;
+  }
+
   const cookie = await window.api.cookie.douyinLogin();
   config.value.recorder.douyin.cookie = cookie;
 };
+
+// ---------------------------------------------------------------------------
+// Web（docker/browser）模式抖音扫码登录（后端无头 Chromium + CDP）
+// ---------------------------------------------------------------------------
+const qrLogin = reactive({
+  show: false,
+  id: "",
+  img: "",
+  status: "waiting" as string,
+  text: "",
+});
+let qrTimer: number | null = null;
+
+const stopQrPolling = () => {
+  if (qrTimer !== null) {
+    clearInterval(qrTimer);
+    qrTimer = null;
+  }
+};
+
+const clearQrLogin = () => {
+  stopQrPolling();
+  if (qrLogin.id) {
+    loginApi.cancel("douyin", qrLogin.id).catch(() => {});
+  }
+  qrLogin.id = "";
+  qrLogin.img = "";
+  qrLogin.status = "waiting";
+  qrLogin.text = "";
+};
+
+const refreshQrLogin = () => {
+  clearQrLogin();
+  openQrLogin();
+};
+
+const openQrLogin = async () => {
+  clearQrLogin();
+  qrLogin.show = true;
+  qrLogin.text = "正在启动浏览器获取二维码...";
+  try {
+    const res = await loginApi.getQrcode("douyin");
+    if (!res.ok || !res.data) {
+      qrLogin.text = res.error || "获取二维码失败";
+      return;
+    }
+    qrLogin.id = res.data.id;
+    qrLogin.img = res.data.qrcode || "";
+    qrLogin.status = res.data.status || "waiting";
+    qrLogin.text = res.data.message || "请使用抖音 App 扫描二维码";
+
+    qrTimer = window.setInterval(async () => {
+      try {
+        const checkRes = await loginApi.check("douyin", qrLogin.id);
+        if (!checkRes.ok || !checkRes.data) {
+          stopQrPolling();
+          qrLogin.status = "error";
+          qrLogin.text = checkRes.error || "检查登录状态失败";
+          return;
+        }
+        const { status, message, qrcode, cookie } = checkRes.data;
+        if (qrcode && !qrLogin.img) qrLogin.img = qrcode;
+        if (status === "completed") {
+          stopQrPolling();
+          qrLogin.status = "completed";
+          qrLogin.text = "登录成功，点击保存使 Cookie 生效";
+          config.value.recorder.douyin.cookie = cookie || "";
+          return;
+        }
+        if (status === "expired" || status === "cancelled" || status === "error") {
+          stopQrPolling();
+          qrLogin.status = status;
+          qrLogin.text = message || "二维码已失效，请重新获取";
+          return;
+        }
+        qrLogin.status = status;
+        qrLogin.text = message || qrLogin.text;
+      } catch {
+        /* 轮询失败时静默重试 */
+      }
+    }, 2000);
+  } catch (err: any) {
+    qrLogin.text = err?.message || "获取二维码失败";
+  }
+};
+
+watch(
+  () => qrLogin.show,
+  (show) => {
+    if (!show) clearQrLogin();
+  },
+);
 </script>
 
 <style scoped lang="less">

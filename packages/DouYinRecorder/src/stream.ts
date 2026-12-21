@@ -56,6 +56,10 @@ export async function getInfo(
   };
 }
 
+const CDN_COOLDOWN_MS = 10 * 60e3;
+const cdnCooldownUntil = new Map<string, number>();
+const lastSelectedStream = new Map<string, { host: string; at: number }>();
+
 export async function getStream(
   opts: Pick<Recorder, "channelId" | "quality" | "streamPriorities" | "sourcePriorities"> & {
     rejectCache?: boolean;
@@ -96,8 +100,13 @@ export async function getStream(
     throw new Error("It must be called getStream when living");
   }
 
-  // 抖音为自动cdn，所以指定选择第一个
   const sources = info.sources[0];
+  if (!sources) {
+    throw new Error("未找到对应的流");
+  }
+
+  // 线路池：stream_data 中每个画质含 main（主线路）与 backup（备用 CDN），
+  // 另外按格式优先级依次尝试 FLV/HLS。线路失败后进入短时冷却，下次重试换线。
   const formatPriorities = getFormatPriorities(
     opts.formatPriorities || ["flv", "hls"],
     opts.preferAlternativeStream,
@@ -113,7 +122,9 @@ export async function getStream(
 
   // 如果找不到指定质量的流，按照流顺序选择第一个可用的流
   if (!targetStream) {
-    targetStream = sources.streams.find((stream) => stream.flv || stream.hls);
+    targetStream = sources.streams.find(
+      (stream) => stream.flv || stream.hls || stream.backupFlv || stream.backupHls,
+    );
     if (targetStream) {
       qualityName = targetStream.name;
     }
@@ -122,16 +133,47 @@ export async function getStream(
     throw new Error("未找到对应的流");
   }
 
-  // 根据格式优先级选择 URL
-  let url: string | undefined;
+  type Candidate = { url: string; lineName: "主线路" | "备用线路"; format: "flv" | "hls" };
+  const candidates: Candidate[] = [];
   for (const format of formatPriorities) {
-    url = targetStream[format];
-    if (url) break;
+    const mainUrl = format === "flv" ? targetStream.flv : targetStream.hls;
+    const backupUrl = format === "flv" ? targetStream.backupFlv : targetStream.backupHls;
+    if (mainUrl) candidates.push({ url: mainUrl, lineName: "主线路", format });
+    if (backupUrl && backupUrl !== mainUrl) {
+      candidates.push({ url: backupUrl, lineName: "备用线路", format });
+    }
   }
-
-  if (!url) {
+  if (candidates.length === 0) {
     throw new Error("未找到对应的流");
   }
+
+  const getHost = (rawUrl: string): string => {
+    try {
+      return new URL(rawUrl).host;
+    } catch {
+      return rawUrl.slice(0, 60);
+    }
+  };
+  const roomKey = `${opts.channelId}:${opts.quality}`;
+  const last = lastSelectedStream.get(roomKey);
+  // 短录制重试提示 preferAlternativeStream：把上次选中的 CDN 暂时拉黑，
+  // 避免反复命中同一条失效/限速线路。
+  if (opts.preferAlternativeStream && last && Date.now() - last.at < 15 * 60e3) {
+    cdnCooldownUntil.set(last.host, Date.now() + CDN_COOLDOWN_MS);
+  }
+  const now = Date.now();
+  const healthy = candidates.filter(
+    (candidate) => (cdnCooldownUntil.get(getHost(candidate.url)) ?? 0) <= now,
+  );
+  const chosen =
+    healthy[0] ??
+    [...candidates].sort(
+      (a, b) =>
+        (cdnCooldownUntil.get(getHost(a.url)) ?? 0) -
+        (cdnCooldownUntil.get(getHost(b.url)) ?? 0),
+    )[0];
+  lastSelectedStream.set(roomKey, { host: getHost(chosen.url), at: now });
+  const url = chosen.url;
 
   let onlyAudio = false;
   try {
@@ -139,6 +181,7 @@ export async function getStream(
     if (urlObj.searchParams.get("only_audio") == "1") {
       onlyAudio = true;
     }
+    // 记录 CDN 冷却状态（诊断用）：当前选中的主机若是冷却中兜底选中，不清除冷却
   } catch (error) {
     console.warn("解析流 URL 失败", error);
   }
@@ -147,7 +190,7 @@ export async function getStream(
     ...info,
     currentStream: {
       name: qualityName,
-      source: "自动",
+      source: chosen.lineName,
       url: url,
       onlyAudio,
     },

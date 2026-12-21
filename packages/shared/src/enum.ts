@@ -366,6 +366,9 @@ export const APP_DEFAULT_CONFIG: AppConfig = {
   recorder: {
     savePath: "",
     nameRule: "{platform}/{owner}/{year}-{month}-{date} {hour}-{min}-{sec}-{ms} {title}",
+    timeBatchEnabled: false,
+    timeBatchFirstStart: "06:00",
+    timeBatchSecondStart: "17:00",
     autoRecord: true,
     quality: "highest",
     line: undefined,
@@ -422,6 +425,7 @@ export const APP_DEFAULT_CONFIG: AppConfig = {
       quality: "origin",
       formatName: "auto",
       cookie: "",
+      cookiePool: "",
       cookieMode: "all",
       doubleScreen: true,
       api: "web",
@@ -909,4 +913,6 @@ export const defaultRecordConfig: Omit<Recorder, "id"> = {
   handleTime: [null, null],
   debugLevel: "none",
   api: "web",
+  // 抖音单场录制时长上限（分钟），0 表示不限制
+  douyinMaxRecordMinutes: 0,
 };
