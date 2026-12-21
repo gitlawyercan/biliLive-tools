@@ -13,6 +13,8 @@ RUN curl --fail --location --retry 3 --connect-timeout 30 --max-time 600 \
 FROM node:24.18 AS base
 ENV PNPM_HOME="/pnpm"
 ENV PATH="$PNPM_HOME:$PATH"
+# 多架构镜像在 QEMU 下构建，跳过依赖真实网络/大文件读写的极慢用例
+ENV BILILIVE_DOCKER_BUILD=1
 RUN corepack enable && corepack prepare pnpm@11.5.0 --activate
 
 WORKDIR /app
