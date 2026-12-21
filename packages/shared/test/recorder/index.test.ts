@@ -47,6 +47,8 @@ vi.mock("@bililive-tools/manager", () => ({
   setFFMPEGPath: vi.fn(),
   setMesioPath: vi.fn(),
   setBililivePath: vi.fn(),
+  DEFAULT_TIME_BATCH_FIRST_START: "06:00",
+  DEFAULT_TIME_BATCH_SECOND_START: "17:00",
   utils: {
     replaceExtName: (file: string, ext: string) => file.replace(/\.[^.]+$/, ext),
   },
