@@ -187,6 +187,9 @@ describe("RecorderManager", () => {
   let bilibiliProvider: BilibiliTestProvider;
 
   beforeEach(() => {
+    // 检查循环的错峰启动、间隔抖动和房间等待都使用 Math.random，
+    // 单测中固定为 0 以保证时序断言稳定且无需等待完整随机区间。
+    vi.spyOn(Math, "random").mockReturnValue(0);
     testProvider = new TestProvider();
     bilibiliProvider = new BilibiliTestProvider();
     // @ts-ignore
@@ -202,6 +205,7 @@ describe("RecorderManager", () => {
 
   afterEach(() => {
     manager.stopCheckLoop();
+    vi.restoreAllMocks();
   });
 
   describe("连续短录制切流提示", () => {
