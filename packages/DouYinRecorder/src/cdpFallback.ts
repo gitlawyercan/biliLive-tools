@@ -85,6 +85,7 @@ export async function fetchHtmlViaCdp(url: string, timeoutMs = 25_000): Promise<
   }
 
   const userDataDir = fs.mkdtempSync(path.join(os.tmpdir(), "douyin-cdp-"));
+  const deadline = Date.now() + Math.max(1000, timeoutMs);
   const args = [
     "--headless=new",
     "--remote-debugging-port=0",
@@ -114,7 +115,8 @@ export async function fetchHtmlViaCdp(url: string, timeoutMs = 25_000): Promise<
     let port = 0;
     let browserPath = "";
     const waitStart = Date.now();
-    while (Date.now() - waitStart < 15_000) {
+    const portWaitMs = Math.min(15_000, Math.max(1000, timeoutMs));
+    while (Date.now() - waitStart < portWaitMs) {
       if (fs.existsSync(portFile)) {
         const lines = fs
           .readFileSync(portFile, "utf8")
@@ -137,7 +139,8 @@ export async function fetchHtmlViaCdp(url: string, timeoutMs = 25_000): Promise<
     const wsUrl = `ws://127.0.0.1:${port}${browserPath || "/devtools/browser"}`;
     ws = new WebSocketCtor(wsUrl);
     await new Promise<void>((resolve, reject) => {
-      const timer = setTimeout(() => reject(new Error("CDP 连接超时")), 8000);
+      const connectTimeoutMs = Math.min(8000, Math.max(1000, deadline - Date.now()));
+      const timer = setTimeout(() => reject(new Error("CDP 连接超时")), connectTimeoutMs);
       ws.onopen = () => {
         clearTimeout(timer);
         resolve();
@@ -204,14 +207,15 @@ export async function fetchHtmlViaCdp(url: string, timeoutMs = 25_000): Promise<
       sessionId,
     ).catch(() => undefined);
 
+    const loadWaitMs = Math.min(12_000, Math.max(1000, deadline - Date.now()));
     const loaded = new Promise<void>((resolve) => {
       onLoadResolve = resolve;
-      setTimeout(resolve, 12_000);
+      setTimeout(resolve, loadWaitMs);
     });
     await send("Page.navigate", { url }, sessionId);
     await loaded;
     // 等前端水合/接口填充数据
-    for (let i = 0; i < 20; i++) {
+    for (let i = 0; i < 20 && Date.now() < deadline; i++) {
       await sleep(500);
       try {
         const res = await send(
