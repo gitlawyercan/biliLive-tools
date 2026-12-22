@@ -29,7 +29,7 @@ import {
 } from "./maxDuration.js";
 import { getActiveCookie, reportCookieFailure, reportCookieSuccess } from "./cookiePool.js";
 import { isRiskControlError, isUifidRiskError } from "./riskControl.js";
-import { acquireRoomStartSlot, recordRoomStartMetric } from "./nodeGuard.js";
+import { acquireRoomStartSlot, isNodeCooledDown, isNodeCooldownError, recordRoomStartMetric } from "./nodeGuard.js";
 
 import DouYinDanmaClient from "douyin-danma-listener";
 import { listenDanmaMessages } from "./danmaMessages.js";
@@ -205,6 +205,12 @@ const checkLiveStatusAndRecord: Recorder["checkLiveStatusAndRecord"] = async fun
     }
   }
 
+  // 节点级风控冷却：整节点暂停新的房间探测时静默跳过（不记为房间失败、不刷错误日志）
+  if (!isManualStart && isNodeCooledDown()) {
+    this.tempStopIntervalCheck = true;
+    return null;
+  }
+
   const activeCookie = this.cookieMode === "danma" ? undefined : getActiveCookie(this);
 
   // 如果已经在录制中,只在需要检查标题关键词时才获取最新信息
@@ -216,17 +222,30 @@ const checkLiveStatusAndRecord: Recorder["checkLiveStatusAndRecord"] = async fun
       return null;
     }
 
-    const shouldStop = await utils.checkTitleKeywordsWhileRecording(
-      this,
-      isManualStart,
-      (channelId) =>
-        getInfo(channelId, {
-          auth: this.cookieMode === "danma" ? undefined : getActiveCookie(this),
-          api: this.api as APIType,
-          uid: this.uid,
-          proxy: this.proxy,
-        }),
-    );
+    // 节点冷却期间不打断已建立的录制，仅跳过标题检查
+    if (isNodeCooledDown()) {
+      return this.recordHandle;
+    }
+
+    let shouldStop = false;
+    try {
+      shouldStop = await utils.checkTitleKeywordsWhileRecording(
+        this,
+        isManualStart,
+        (channelId) =>
+          getInfo(channelId, {
+            auth: this.cookieMode === "danma" ? undefined : getActiveCookie(this),
+            api: this.api as APIType,
+            uid: this.uid,
+            proxy: this.proxy,
+          }),
+      );
+    } catch (error) {
+      if (isNodeCooldownError(error) && !isManualStart) {
+        return this.recordHandle;
+      }
+      throw error;
+    }
     if (shouldStop) {
       return null;
     }
@@ -264,6 +283,11 @@ const checkLiveStatusAndRecord: Recorder["checkLiveStatusAndRecord"] = async fun
       isManualStart,
     });
   } catch (error) {
+    // 节点风控冷却导致的跳过：静默等待冷却结束，不记为房间失败、不刷错误日志
+    if (isNodeCooldownError(error) && !isManualStart) {
+      this.tempStopIntervalCheck = true;
+      return null;
+    }
     recordRoomCheckFailure(this.channelId);
     if (activeCookie && isRiskControlError(error)) {
       reportCookieFailure(this, activeCookie, error);
@@ -328,6 +352,10 @@ const checkLiveStatusAndRecord: Recorder["checkLiveStatusAndRecord"] = async fun
     // 再检查一次，上一个接口可能不存在标题参数
     if (utils.checkTitleKeywordsBeforeRecord(this.liveInfo.title, this, isManualStart)) return null;
   } catch (err) {
+    if (isNodeCooldownError(err) && !isManualStart) {
+      this.tempStopIntervalCheck = true;
+      return null;
+    }
     if (qualityRetryLeft > 0) await this.cache.set("qualityRetryLeft", qualityRetryLeft - 1);
     if (activeCookie && isRiskControlError(err)) {
       reportCookieFailure(this, activeCookie, err);

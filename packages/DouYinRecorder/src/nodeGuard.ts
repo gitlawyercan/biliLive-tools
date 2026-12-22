@@ -30,6 +30,28 @@ const NODE_COOLDOWN_RESET_MS = 30 * 60 * 1000;
 const METRIC_SERIES_SECONDS = 120;
 const RECENT_TRIGGER_LIMIT = 20;
 
+/**
+ * 触发"整节点熔断"的硬风控类型：
+ * 验证码 / 444 / 403 / 429 等属于出口 IP 或设备级限制，直接影响全部房间。
+ * 注意：
+ *  - html-risk（例如 userHTML 返回 JS 挑战页、解析失败）只代表单个接口不可用，
+ *    由负载均衡的端点冷却 + 降级链处理，不应冻结整个节点；
+ *  - 10011（当前服务繁忙）常见于个别请求瞬时限流，降级到 webHTML/mobile 往往即可成功，
+ *    需 60 秒内累计 3 次才升级为节点级熔断。
+ */
+const NODE_BREAKER_HARD_TYPES = new Set<RiskType>([
+  "403-uifid",
+  "403-signature",
+  "403-validate",
+  "403",
+  "444",
+  "429",
+  "captcha",
+]);
+const SOFT_RISK_WINDOW_MS = 60_000;
+const SOFT_RISK_THRESHOLD = 3;
+const softRiskHitTimestamps: number[] = [];
+
 const sleep = (ms: number) => new Promise<void>((resolve) => setTimeout(resolve, ms));
 
 /**
@@ -227,6 +249,24 @@ export function reportNodeRisk(error: unknown, source = "unknown"): boolean {
   const now = Date.now();
   metrics.riskTypeCounts[type] = (metrics.riskTypeCounts[type] ?? 0) + 1;
 
+  // 非节点级硬风控：只计数并交给端点冷却/降级链处理，不冻结整节点
+  if (!NODE_BREAKER_HARD_TYPES.has(type)) {
+    if (type !== "10011") {
+      return false;
+    }
+    while (
+      softRiskHitTimestamps.length > 0 &&
+      now - softRiskHitTimestamps[0] > SOFT_RISK_WINDOW_MS
+    ) {
+      softRiskHitTimestamps.shift();
+    }
+    softRiskHitTimestamps.push(now);
+    if (softRiskHitTimestamps.length < SOFT_RISK_THRESHOLD) {
+      return false;
+    }
+    softRiskHitTimestamps.length = 0;
+  }
+
   // 命中已有冷却窗口：合并事件，不重复升级
   if (now < state.cooldownUntil) {
     metrics.mergedRiskEvents++;
@@ -269,6 +309,13 @@ export function reportNodeRisk(error: unknown, source = "unknown"): boolean {
       `（第 ${state.level} 级，档位 2→4→8→16→30 分钟，source=${source}）：${state.lastRiskMessage}`,
   );
   return true;
+}
+
+/** 是否为"节点风控冷却中"错误（用于调用方静默跳过自动检查，不记为房间失败） */
+export function isNodeCooldownError(error: unknown): boolean {
+  const msg =
+    typeof error === "string" ? error : error instanceof Error ? error.message : String(error ?? "");
+  return msg.includes("节点风控冷却中") || msg.includes("抖音节点风控冷却");
 }
 
 /** 最近 60 秒请求数 */
@@ -392,6 +439,7 @@ export function resetNodeGuard(options: { resetMetrics?: boolean } = {}): void {
   state.lastRiskMessage = "";
   requestLimiter.reset();
   roomStartLimiter.reset();
+  softRiskHitTimestamps.length = 0;
   if (options.resetMetrics) {
     metrics.totalRequests = 0;
     metrics.successResponses = 0;
