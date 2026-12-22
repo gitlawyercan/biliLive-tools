@@ -1,6 +1,11 @@
 import type { APIType, APIEndpoint, APIEndpointStatus, LoadBalancerConfig } from "../types.js";
 import { getRoomInfo } from "../douyin_api.js";
 import { isRiskControlError } from "../riskControl.js";
+import {
+  getNodeCooldownRemainingMs,
+  isNodeCooledDown,
+  reportNodeRisk,
+} from "../nodeGuard.js";
 
 export { isRiskControlError };
 
@@ -205,6 +210,7 @@ export class APILoadBalancer {
       auth?: string;
       doubleScreen?: boolean;
       uid?: string | number;
+      proxy?: string;
     } = {},
   ): Promise<{
     living: boolean;
@@ -218,6 +224,13 @@ export class APILoadBalancer {
     liveId: string;
     uid: string;
   }> {
+    // 节点级熔断：冷却期间直接快速失败，不再尝试任何端点
+    if (isNodeCooledDown()) {
+      throw new Error(
+        `抖音节点风控冷却中，剩余 ${Math.ceil(getNodeCooldownRemainingMs() / 1000)}s，暂缓探测`,
+      );
+    }
+
     const maxAttempts = this.endpoints.length;
     const tried = new Set<APIType>();
     let lastError: Error | null = null;
@@ -244,6 +257,8 @@ export class APILoadBalancer {
       } catch (error) {
         lastError = error instanceof Error ? error : new Error(String(error));
         this.recordFailure(apiType, lastError);
+        // 上报节点级熔断（同一冷却窗口内并发失败自动合并，不重复升级）
+        reportNodeRisk(lastError, `loadBalancer:${apiType}`);
 
         console.warn(
           `[DouYin][负载均衡] API ${apiType} 失败(${attempt + 1}/${maxAttempts})：${summarizeError(lastError)}`,

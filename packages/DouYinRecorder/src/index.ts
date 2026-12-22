@@ -29,6 +29,7 @@ import {
 } from "./maxDuration.js";
 import { getActiveCookie, reportCookieFailure, reportCookieSuccess } from "./cookiePool.js";
 import { isRiskControlError, isUifidRiskError } from "./riskControl.js";
+import { acquireRoomStartSlot, recordRoomStartMetric } from "./nodeGuard.js";
 
 import DouYinDanmaClient from "douyin-danma-listener";
 import { listenDanmaMessages } from "./danmaMessages.js";
@@ -62,6 +63,7 @@ function createRecorder(opts: RecorderCreateOpts): Recorder {
         auth: this.cookieMode === "danma" ? undefined : getActiveCookie(this),
         api: this.api as APIType,
         uid: this.uid,
+        proxy: this.proxy,
       });
       if (!info.living || !info.liveId) throw new Error("直播间未开播，无法订阅弹幕");
 
@@ -102,6 +104,7 @@ function createRecorder(opts: RecorderCreateOpts): Recorder {
       const info = await getInfo(channelId, {
         auth: this.cookieMode === "danma" ? undefined : getActiveCookie(this),
         uid: this.uid,
+        proxy: this.proxy,
       });
       return {
         channelId,
@@ -120,6 +123,7 @@ function createRecorder(opts: RecorderCreateOpts): Recorder {
         doubleScreen: this.doubleScreen,
         api: this.api as APIType,
         uid: this.uid,
+        proxy: this.proxy,
       });
       return res.currentStream;
     },
@@ -220,6 +224,7 @@ const checkLiveStatusAndRecord: Recorder["checkLiveStatusAndRecord"] = async fun
           auth: this.cookieMode === "danma" ? undefined : getActiveCookie(this),
           api: this.api as APIType,
           uid: this.uid,
+          proxy: this.proxy,
         }),
     );
     if (shouldStop) {
@@ -230,6 +235,10 @@ const checkLiveStatusAndRecord: Recorder["checkLiveStatusAndRecord"] = async fun
     return this.recordHandle;
   }
 
+  // 房间启动限速（全节点 ≤2 间/秒），避免同一秒集中探测所有直播间触发节点级验证码
+  await acquireRoomStartSlot();
+  recordRoomStartMetric();
+
   // 获取直播间信息
   let isLiveRadio = false;
   try {
@@ -237,6 +246,7 @@ const checkLiveStatusAndRecord: Recorder["checkLiveStatusAndRecord"] = async fun
       auth: this.cookieMode === "danma" ? undefined : getActiveCookie(this),
       api: this.api as APIType,
       uid: this.uid,
+      proxy: this.proxy,
     });
     this.liveInfo = liveInfo;
     isLiveRadio = liveInfo.isLiveRadio;
@@ -303,6 +313,7 @@ const checkLiveStatusAndRecord: Recorder["checkLiveStatusAndRecord"] = async fun
       doubleScreen: this.doubleScreen,
       api: this.api as APIType,
       uid: this.uid,
+      proxy: this.proxy,
       isLiveRadio: isLiveRadio,
       preferAlternativeStream:
         streamRetryHint?.preferAlternativeStream === true &&
@@ -380,6 +391,7 @@ const checkLiveStatusAndRecord: Recorder["checkLiveStatusAndRecord"] = async fun
     async () => {
       const info = await getInfo(this.channelId, {
         auth: this.cookieMode === "danma" ? undefined : getActiveCookie(this),
+        proxy: this.proxy,
       });
       return info;
     },

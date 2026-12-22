@@ -488,6 +488,23 @@
             </n-form-item>
             <n-form-item>
               <template #label>
+                <Tip
+                  text="独立代理"
+                  tip="该直播间单独使用的代理，例如 http://127.0.0.1:7890（HTTP/HTTPS）。<br/>不填则直连；多出口 IP 部署时可给不同直播间分配不同代理，分散节点风控。"
+                ></Tip>
+              </template>
+              <n-input
+                v-model:value="config.proxy"
+                placeholder="例如：http://127.0.0.1:7890"
+                clearable
+                :disabled="globalFieldsObj.proxy"
+              />
+              <n-checkbox v-model:checked="globalFieldsObj.proxy" class="global-checkbox"
+                >全局</n-checkbox
+              >
+            </n-form-item>
+            <n-form-item>
+              <template #label>
                 <Tip :text="textInfo.douyin.quality.text" :tip="textInfo.douyin.quality.tip"></Tip>
               </template>
               <n-select
@@ -1024,6 +1041,7 @@ const getRecordSetting = async () => {
   if (!props.id) return;
   config.value = await recoderApi.get(props.id);
   config.value.cookieMode ??= "all";
+  config.value.proxy ??= "";
   if (!config.value.handleTime) {
     config.value.handleTime = [null, null];
   }
@@ -1214,8 +1232,12 @@ watch(
     if (val.cookieMode && config.value.providerId === "DouYin") {
       config.value.cookieMode = appConfig.value.recorder.douyin.cookieMode ?? "all";
     }
-    if (val.proxy && config.value.providerId === "TikTok") {
-      config.value.proxy = appConfig.value.recorder.tiktok.proxy;
+    if (val.proxy) {
+      if (config.value.providerId === "DouYin") {
+        config.value.proxy = appConfig.value.recorder.douyin.proxy ?? "";
+      } else if (config.value.providerId === "TikTok") {
+        config.value.proxy = appConfig.value.recorder.tiktok.proxy;
+      }
     }
     if (val.doubleScreen) {
       config.value.doubleScreen = appConfig.value.recorder.douyin.doubleScreen;

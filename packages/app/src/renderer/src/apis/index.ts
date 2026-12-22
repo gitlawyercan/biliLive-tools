@@ -13,6 +13,7 @@ import videoApi from "./video";
 import recordHistoryApi from "./recordHistory";
 import danmaApi from "./danma";
 import aiApi from "./ai";
+import douyinApi from "./douyin";
 
 import syncApi from "./sync";
 
@@ -32,4 +33,5 @@ export {
   recordHistoryApi,
   danmaApi,
   aiApi,
+  douyinApi,
 };

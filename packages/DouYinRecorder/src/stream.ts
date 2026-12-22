@@ -1,5 +1,5 @@
 import { getRoomInfo, selectRandomAPI } from "./douyin_api.js";
-import { globalLoadBalancer } from "./loadBalancer/loadBalancer.js";
+import { getRoomInfoCached } from "./roomInfoCache.js";
 
 import type { Recorder } from "@bililive-tools/manager";
 import type { APIType, RealAPIType } from "./types.js";
@@ -10,6 +10,8 @@ export async function getInfo(
     auth?: string;
     api?: APIType;
     uid?: string | number;
+    /** 按房间代理，如 http://127.0.0.1:7890 */
+    proxy?: string;
   },
 ): Promise<{
   living: boolean;
@@ -27,21 +29,18 @@ export async function getInfo(
   recordStartTime: Date;
   area: string;
 }> {
-  let info;
-
-  // 如果使用 balance 模式，使用负载均衡器
-  if (opts?.api === "balance") {
-    info = await globalLoadBalancer.callWithLoadBalance(channelId, {
-      auth: opts.auth,
-      uid: opts.uid,
-    });
-  } else {
-    info = await getRoomInfo(channelId, opts ?? {});
-  }
+  // 状态探测走 5 秒缓存 + 接口降级链（web → webHTML → mobile → userHTML → CDP），
+  // balance 模式在降级链内部优先使用负载均衡器。
+  const info = await getRoomInfoCached(channelId, {
+    auth: opts?.auth,
+    api: opts?.api,
+    uid: opts?.uid,
+    proxy: opts?.proxy,
+  });
   const startTime = new Date();
   return {
     living: info.living,
-    isLiveRadio: info.isLiveRadio,
+    isLiveRadio: info.isLiveRadio ?? false,
     owner: info.owner,
     title: info.title,
     roomId: info.roomId,
@@ -52,7 +51,7 @@ export async function getInfo(
     api: info.api,
     liveStartTime: startTime,
     recordStartTime: startTime,
-    area: info.area ?? "",
+    area: (info as any).area ?? "",
   };
 }
 
@@ -69,6 +68,8 @@ export async function getStream(
     doubleScreen?: boolean;
     api?: APIType;
     uid?: string | number;
+    /** 按房间代理，如 http://127.0.0.1:7890 */
+    proxy?: string;
     // 是否为电台直播
     isLiveRadio?: boolean;
     /** 优先尝试用户格式优先级中的备用格式 */
@@ -95,6 +96,7 @@ export async function getStream(
     auth: opts.auth,
     api: api,
     uid: opts.uid,
+    proxy: opts.proxy,
   });
   if (!info.living) {
     throw new Error("It must be called getStream when living");

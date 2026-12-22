@@ -1,6 +1,7 @@
 import axios from "axios";
 
 import { DOUYIN_UA } from "./douyin_headers.js";
+import { acquireRequestSlot, recordRequestMetric, recordResponseMetric } from "./nodeGuard.js";
 
 /**
  * 官方 ttwid 注册接口（2026-10 实测验证可用）：
@@ -32,6 +33,9 @@ interface RegisterResult {
 }
 
 export const registerTtwid = async (aid = 6383): Promise<RegisterResult> => {
+  // ttwid 注册同样计入全节点请求预算（≤5 req/s）
+  await acquireRequestSlot();
+  recordRequestMetric();
   const res = await axios.post<{
     data: { ttwid?: string } | string;
     message?: string;
@@ -55,6 +59,7 @@ export const registerTtwid = async (aid = 6383): Promise<RegisterResult> => {
       },
     },
   );
+  recordResponseMetric(res.status);
 
   const setCookies = (res.headers["set-cookie"] ?? []) as string[];
   const raw = setCookies.find((c) => c.startsWith("ttwid="));

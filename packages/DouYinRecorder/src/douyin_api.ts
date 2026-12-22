@@ -10,7 +10,19 @@ import {
   getTtwidPoolStatus,
 } from "./ttwidPool.js";
 import { DOUYIN_UA, DOUYIN_CLIENT_HINTS, DOUYIN_DOCUMENT_HEADERS } from "./douyin_headers.js";
-import { getUifidFromCookie } from "./riskControl.js";
+import { getUifidFromCookie, isRiskControlError } from "./riskControl.js";
+import {
+  acquireRequestSlot,
+  recordRequestMetric,
+  recordResponseMetric,
+  reportNodeRisk,
+} from "./nodeGuard.js";
+import { attachSecSdkSignature } from "./secsdk.js";
+import {
+  QUALITY_LIST as qualityList,
+  parseRoomInfoFromHtml,
+  parseUserPageRoomInfo,
+} from "./htmlParser.js";
 import type { APIType, RoomInfo, RealAPIType } from "./types.js";
 
 // 【#6 TLS 观察哨+预案】
@@ -71,21 +83,95 @@ const requester = axios.create({
 // 抖音 2026 年起在部分 Web 接口前置 Argus 网关：请求头里的 uifid 要与会话
 // Cookie 中的 UIFID / UIFID_TEMP 保持一致。统一在请求拦截器里补齐，避免
 // 每个接口漏带；Cookie 不含 UIFID 时不添加（由风控识别触发重新登录）。
-requester.interceptors.request.use((config) => {
+//
+// 同时在这里统一接入：
+//  - 节点级请求预算（≤5 req/s，滑动窗口限速，并发请求排队）
+//  - 请求/响应指标统计（监控看板）
+//  - SecSDK URL 签名（仅对 /aweme/ 等需要它的 Web 接口，直播 webcast 走 a_bogus 不叠加）
+requester.interceptors.request.use(async (config) => {
+  await acquireRequestSlot();
+  recordRequestMetric();
+
   const headers: any = config.headers;
+  let cookieStr: string | undefined;
   if (headers) {
     const cookie =
       headers.cookie ??
       headers.Cookie ??
-      (typeof headers.get === "function" ? (headers.get("cookie") ?? headers.get("Cookie")) : undefined);
-    const uifid = getUifidFromCookie(typeof cookie === "string" ? cookie : undefined);
+      (typeof headers.get === "function"
+        ? (headers.get("cookie") ?? headers.get("Cookie"))
+        : undefined);
+    cookieStr = typeof cookie === "string" ? cookie : undefined;
+    const uifid = getUifidFromCookie(cookieStr);
     if (uifid) {
       if (typeof headers.set === "function") headers.set("uifid", uifid);
       else headers.uifid = uifid;
     }
   }
+
+  if (typeof config.url === "string" && config.url.length > 0) {
+    try {
+      const fullUrl = /^https?:\/\//i.test(config.url)
+        ? config.url
+        : new URL(config.url, config.baseURL || "https://live.douyin.com").toString();
+      const signed = attachSecSdkSignature(fullUrl, getUifidFromCookie(cookieStr));
+      if (signed !== fullUrl) {
+        if (/^https?:\/\//i.test(config.url)) {
+          config.url = signed;
+        } else {
+          const parsed = new URL(signed);
+          config.url = `${parsed.pathname}${parsed.search}`;
+        }
+      }
+    } catch {
+      // URL 解析失败时保持原样
+    }
+  }
   return config;
 });
+
+requester.interceptors.response.use(
+  (res) => {
+    recordResponseMetric(res.status);
+    return res;
+  },
+  (error) => {
+    recordResponseMetric(error?.response?.status);
+    if (isRiskControlError(error)) {
+      reportNodeRisk(error, "http");
+    }
+    return Promise.reject(error);
+  },
+);
+
+/** 解析代理 URL 为 axios 的 proxy 配置（支持 http/https/socks 配置由上层代理库决定） */
+function parseProxyConfig(proxy?: string): any {
+  if (!proxy) return undefined;
+  try {
+    const parsed = new URL(proxy);
+    if (!parsed.hostname) return undefined;
+    const protocol = parsed.protocol.replace(":", "") || "http";
+    const port = Number(parsed.port) || (protocol === "https" ? 443 : 80);
+    const config: any = { protocol, host: parsed.hostname, port };
+    if (parsed.username) {
+      config.auth = {
+        username: decodeURIComponent(parsed.username),
+        password: decodeURIComponent(parsed.password),
+      };
+    }
+    return config;
+  } catch {
+    console.warn("[DouYin][proxy] 无法解析代理地址，已忽略：", proxy);
+    return undefined;
+  }
+}
+
+/** 为单次请求附加按房间代理配置（proxy: false 的实例上按请求覆盖） */
+function withProxy(config: any = {}, proxy?: string): any {
+  const proxyConfig = parseProxyConfig(proxy);
+  if (!proxyConfig) return config;
+  return { ...config, proxy: proxyConfig };
+}
 
 /**
  * 从抖音短链接解析得到直播间ID
@@ -113,37 +199,6 @@ export async function resolveShortURL(shortURL: string): Promise<string> {
   throw new Error("无法从短链接解析出直播间ID");
 }
 
-const qualityList = [
-  {
-    key: "origin",
-    desc: "原画",
-  },
-  {
-    key: "uhd",
-    desc: "蓝光",
-  },
-  {
-    key: "hd",
-    desc: "超清",
-  },
-  {
-    key: "sd",
-    desc: "高清",
-  },
-  {
-    key: "ld",
-    desc: "标清",
-  },
-  {
-    key: "ao",
-    desc: "音频流",
-  },
-  {
-    key: "real_origin",
-    desc: "真原画",
-  },
-];
-
 let cookieCache: {
   startTimestamp: number;
   cookies: string;
@@ -157,7 +212,7 @@ let cookieCache: {
  * 2026-10 实测：官方 ttwid 调 webcast/room/web/enter 直接 status_code=0，
  * 该接口不强制 a_bogus，ttwid cookie 是硬性要求。
  */
-export const getCookie = async (): Promise<string> => {
+export const getCookie = async (proxy?: string): Promise<string> => {
   try {
     const cookie = await getPooledTtwidCookie();
     // 后台补池（fire-and-forget），保持池中始终有 2~3 个可用 token
@@ -168,26 +223,32 @@ export const getCookie = async (): Promise<string> => {
       "[DouYin][ttwidPool] 官方 ttwid 不可用，回退旧抓取链路:",
       error instanceof Error ? error.message : error,
     );
-    return getLegacyCookie();
+    return getLegacyCookie(proxy);
   }
 };
 
 /**
  * 旧链路（保底）：请求首页从 set-cookie 换取含 ttwid 的 cookie 串
  */
-const getLegacyCookie = async (): Promise<string> => {
+const getLegacyCookie = async (proxy?: string): Promise<string> => {
   const now = new Date().getTime();
   // 缓存6小时
   if (cookieCache?.startTimestamp && now - cookieCache.startTimestamp < 6 * 60 * 60 * 1000) {
     return cookieCache.cookies;
   }
-  const res = await requester.get("https://live.douyin.com/", {
-    headers: {
-      // 直接打开首页：无 Referer、sec-fetch-site 为 none
-      "sec-fetch-site": "none",
-      ...DOUYIN_DOCUMENT_HEADERS,
-    },
-  });
+  const res = await requester.get(
+    "https://live.douyin.com/",
+    withProxy(
+      {
+        headers: {
+          // 直接打开首页：无 Referer、sec-fetch-site 为 none
+          "sec-fetch-site": "none",
+          ...DOUYIN_DOCUMENT_HEADERS,
+        },
+      },
+      proxy,
+    ),
+  );
   if (!res.headers["set-cookie"]) {
     throw new Error("No cookie in response");
   }
@@ -252,6 +313,7 @@ async function getRoomInfoByUserWeb(
   secUserId: string,
   opts: {
     auth?: string;
+    proxy?: string;
   } = {},
 ): Promise<RoomInfo> {
   const url = `https://www.douyin.com/user/${secUserId}`;
@@ -259,7 +321,7 @@ async function getRoomInfoByUserWeb(
   let nonce = "068ea1c0100bb2c06590f";
 
   try {
-    nonce = await getNonce(url);
+    nonce = await getNonce(url, opts.proxy);
   } catch (error) {
     console.warn("获取nonce失败，使用默认值", error);
   }
@@ -273,103 +335,26 @@ async function getRoomInfoByUserWeb(
     cookies = `__ac_nonce=${nonce}; __ac_signature=${signed}; __ac_referer=__ac_blank`;
   }
 
-  const res = await requester.get(url, {
-    headers: {
-      "User-Agent": ua,
-      // 直接打开用户页：无 Referer、sec-fetch-site 为 none
-      "sec-fetch-site": "none",
-      ...DOUYIN_DOCUMENT_HEADERS,
-      cookie: cookies,
-    },
-  });
-
-  if (res.data.includes("验证码")) {
-    throw new Error("需要验证码，请在浏览器中打开链接获取" + url);
-  }
-  if (!res.data.includes("抖音号")) {
-    throw new Error("userHTML页面没有正常加载" + String(res.data));
-  }
-  if (!res.data.includes("直播中")) {
-    return {
-      living: false,
-      isLiveRadio: false,
-      nickname: "",
-      sec_uid: "",
-      avatar: "",
-      api: "userHTML",
-      room: null,
-    };
-  }
-
-  const userRegex = /(\{\\"user\\":.*?)\]\\n"\]\)/;
-  // fs.writeFileSync("douyin.html", res.data);
-  const userMatch = res.data.match(userRegex);
-
-  if (!userMatch) {
-    throw new Error("No match found in HTML");
-  }
-  let userJsonStr = userMatch[1];
-  userJsonStr = userJsonStr
-    .replace(/\\"/g, '"')
-    .replace(/\\"/g, '"')
-    .replace(/"\$\w+"/g, "null");
+  const res = await requester.get(
+    url,
+    withProxy(
+      {
+        headers: {
+          "User-Agent": ua,
+          // 直接打开用户页：无 Referer、sec-fetch-site 为 none
+          "sec-fetch-site": "none",
+          ...DOUYIN_DOCUMENT_HEADERS,
+          cookie: cookies,
+        },
+      },
+      opts.proxy,
+    ),
+  );
 
   try {
-    const userData = JSON.parse(userJsonStr);
-    const roomData = userData?.user?.user?.roomData;
-    const streamUrl = roomData?.stream_url;
-
-    let liveCoreSdkData: any | string = null;
-    if (streamUrl) {
-      liveCoreSdkData = { live_core_sdk_data: streamUrl.live_core_sdk_data };
-      if (liveCoreSdkData?.live_core_sdk_data?.pull_data) {
-        const flvPullUrl = streamUrl.flv_pull_url;
-        let streamData: StreamData["data"] = {};
-        for (const quality of [{ key: "or4", desc: "原画" }, ...qualityList]) {
-          const flvUrls = Object.values(flvPullUrl) as string[];
-          if (flvUrls.some((url) => url.includes(`${quality.key}`))) {
-            const url = flvUrls.find((url) => url.includes(`${quality.key}`));
-            const convertedQuality = quality.key === "or4" ? "origin" : quality.key;
-            streamData[convertedQuality] = {
-              // @ts-ignore
-              main: {
-                flv: url!,
-                hls: "",
-              },
-            };
-          }
-        }
-
-        liveCoreSdkData.live_core_sdk_data.pull_data.stream_data = streamData;
-      } else {
-        liveCoreSdkData = null;
-      }
-    }
-
-    // console.log("pppp", JSON.stringify(liveCoreSdkData, null, 2));
-    // console.log(JSON.stringify(streamUrl, null, 2));
-    // console.log(JSON.stringify(userData, null, 2));
-
-    // const roomData = JSON.parse(roomJsonStr);
-    // console.log(roomData);
-    // const roomInfo = data.state.roomStore.roomInfo;
-    // const streamData = data.state.streamStore.streamData;
-    return {
-      living: userData?.user?.user?.roomData?.status === 2,
-      isLiveRadio: roomData?.live_type_audio ?? false,
-      nickname: userData?.user?.user?.nickname ?? "",
-      sec_uid: userData?.user?.user?.secUid ?? "",
-      avatar: userData?.user?.user?.avatar ?? "",
-      api: "userHTML",
-      room: {
-        title: "",
-        cover: "",
-        id_str: userData?.user?.user?.roomIdStr,
-        stream_url: liveCoreSdkData,
-      },
-    };
+    return parseUserPageRoomInfo(res.data);
   } catch (e) {
-    console.error("Failed to parse JSON:", e);
+    console.error("Failed to parse user HTML:", e);
     throw e;
   }
 }
@@ -383,6 +368,7 @@ async function getRoomInfoByHtml(
   webRoomId: string,
   opts: {
     auth?: string;
+    proxy?: string;
   } = {},
 ): Promise<RoomInfo> {
   const url = `https://live.douyin.com/${webRoomId}`;
@@ -398,56 +384,26 @@ async function getRoomInfoByHtml(
     cookies = `__ac_nonce=${nonce}; __ac_signature=${signed}; __ac_referer=__ac_blank`;
   }
 
-  const res = await requester.get(url, {
-    headers: {
-      "User-Agent": ua,
-      // 从首页进入房间页：带首页 Referer、sec-fetch-site 为 same-origin
-      Referer: "https://live.douyin.com/",
-      "sec-fetch-site": "same-origin",
-      ...DOUYIN_DOCUMENT_HEADERS,
-      cookie: cookies,
-    },
-  });
-  const regex = /(\{\\"state\\":.*?)\]\\n"\]\)/;
-  const match = res.data.match(regex);
-
-  if (!match) {
-    throw new Error("No match found in HTML");
-  }
-  let jsonStr = match[1];
-  jsonStr = jsonStr.replace(/\\"/g, '"');
-  jsonStr = jsonStr.replace(/\\"/g, '"');
-  try {
-    const data = JSON.parse(jsonStr);
-    const roomInfo = data.state.roomStore.roomInfo;
-    const streamData = data.state.streamStore.streamData;
-    const isLiveRadio = roomInfo.enter_mode == 1;
-    return {
-      living: roomInfo?.room?.status === 2 || isLiveRadio,
-      isLiveRadio: isLiveRadio,
-      nickname: roomInfo?.anchor?.nickname ?? "",
-      sec_uid: roomInfo?.anchor?.sec_uid ?? "",
-      avatar: roomInfo?.anchor?.avatar_thumb?.url_list?.[0] ?? "",
-      api: "webHTML",
-      room: {
-        title: roomInfo?.room?.title ?? "",
-        cover: roomInfo?.room?.cover?.url_list?.[0] ?? "",
-        id_str: roomInfo?.room?.id_str ?? "",
-        stream_url: roomInfo?.room?.stream_url?.pull_datas
-          ? {
-              pull_datas: roomInfo?.room?.stream_url?.pull_datas,
-              live_core_sdk_data: {
-                pull_data: {
-                  options: { qualities: streamData.H264_streamData?.options?.qualities ?? [] },
-                  stream_data: streamData.H264_streamData?.stream ?? {},
-                },
-              },
-            }
-          : null,
+  const res = await requester.get(
+    url,
+    withProxy(
+      {
+        headers: {
+          "User-Agent": ua,
+          // 从首页进入房间页：带首页 Referer、sec-fetch-site 为 same-origin
+          Referer: "https://live.douyin.com/",
+          "sec-fetch-site": "same-origin",
+          ...DOUYIN_DOCUMENT_HEADERS,
+          cookie: cookies,
+        },
       },
-    };
+      opts.proxy,
+    ),
+  );
+  try {
+    return parseRoomInfoFromHtml(res.data);
   } catch (e) {
-    console.error("Failed to parse JSON:", e);
+    console.error("Failed to parse live HTML:", e);
     throw e;
   }
 }
@@ -456,6 +412,7 @@ async function getRoomInfoByWeb(
   webRoomId: string,
   opts: {
     auth?: string;
+    proxy?: string;
   } = {},
 ): Promise<RoomInfo> {
   let cookies: string | undefined = undefined;
@@ -464,7 +421,7 @@ async function getRoomInfoByWeb(
   } else {
     // 抖音的 'webcast/room/web/enter' api 会需要 ttwid 的 cookie，这个 cookie 是由这个请求的响应头设置的，
     // 所以在这里请求一次自动设置。
-    cookies = await getCookie();
+    cookies = await getCookie(opts.proxy);
   }
 
   const params: Record<any, any> = {
@@ -493,19 +450,22 @@ async function getRoomInfoByWeb(
   try {
     res = await requester.get<EnterRoomApiResp>(
       `https://live.douyin.com/webcast/room/web/enter/?${query}`,
-      {
-        headers: {
-          cookie: cookies,
-          "User-Agent": ua,
-          // 页面内 XHR 请求的真实浏览器头部（a_bogus 只签 query + UA，补头不影响签名）
-          Referer: `https://live.douyin.com/${webRoomId}`,
-          Accept: "application/json, text/plain, */*",
-          "sec-fetch-dest": "empty",
-          "sec-fetch-mode": "cors",
-          "sec-fetch-site": "same-origin",
-          ...DOUYIN_CLIENT_HINTS,
+      withProxy(
+        {
+          headers: {
+            cookie: cookies,
+            "User-Agent": ua,
+            // 页面内 XHR 请求的真实浏览器头部（a_bogus 只签 query + UA，补头不影响签名）
+            Referer: `https://live.douyin.com/${webRoomId}`,
+            Accept: "application/json, text/plain, */*",
+            "sec-fetch-dest": "empty",
+            "sec-fetch-mode": "cors",
+            "sec-fetch-site": "same-origin",
+            ...DOUYIN_CLIENT_HINTS,
+          },
         },
-      },
+        opts.proxy,
+      ),
     );
     // 【#6 TLS 观察哨】成功即清零计数
     tlsWarnCounter = 0;
@@ -607,6 +567,7 @@ async function getRoomInfoByMobile(
   secUserId: string | number,
   opts: {
     auth?: string;
+    proxy?: string;
   } = {},
 ): Promise<RoomInfo> {
   if (!secUserId) {
@@ -630,12 +591,15 @@ async function getRoomInfoByMobile(
 
   const res = await requester.get<EnterRoomApiResp>(
     `https://webcast.amemv.com/webcast/room/reflow/info/`,
-    {
-      params,
-      headers: {
-        // cookie: opts.auth,
+    withProxy(
+      {
+        params,
+        headers: {
+          // cookie: opts.auth,
+        },
       },
-    },
+      opts.proxy,
+    ),
   );
 
   // @ts-ignore
@@ -663,6 +627,8 @@ export async function getRoomInfo(
     doubleScreen?: boolean;
     api?: APIType;
     uid?: string | number;
+    /** 按房间代理，如 http://127.0.0.1:7890 */
+    proxy?: string;
   } = {},
 ): Promise<{
   living: boolean;
@@ -824,13 +790,13 @@ let nonceCache: {
 /**
  * 获取nonce
  */
-async function getNonce(url: string) {
+async function getNonce(url: string, proxy?: string) {
   const now = new Date().getTime();
   // 缓存6小时
   if (nonceCache?.startTimestamp && now - nonceCache.startTimestamp < 6 * 60 * 60 * 1000) {
     return nonceCache.nonce;
   }
-  const res = await requester.get(url);
+  const res = await requester.get(url, withProxy({}, proxy));
   if (!res.headers["set-cookie"]) {
     throw new Error("No cookie in response");
   }

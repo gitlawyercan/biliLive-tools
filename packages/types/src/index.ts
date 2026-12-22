@@ -441,6 +441,8 @@ interface DouyinRecorderConfig extends RecorderCheckConfig {
   doubleScreen: boolean;
   /** 接口类型 */
   api: "web" | "webHTML" | "mobile" | "userHTML" | "balance" | "random";
+  /** 抖音独立代理（按房间/全局） */
+  proxy?: string;
 }
 
 interface XhsRecorderConfig extends RecorderCheckConfig {

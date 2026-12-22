@@ -58,6 +58,7 @@
               'VideoMerge',
               'FlvRepair',
               'TimeBatchArchive',
+              'DouyinGuard',
               'BiliDownload',
               'recorder',
               'videoCut',
@@ -426,6 +427,19 @@ const menuOptions = computed<MenuOption[]>(() => {
             },
           },
           { default: () => "批次归档" },
+        ),
+    },
+    {
+      key: "DouyinGuard",
+      label: () =>
+        h(
+          RouterLink,
+          {
+            to: {
+              name: "DouyinGuard",
+            },
+          },
+          { default: () => "抖音加固监控" },
         ),
     },
   ];

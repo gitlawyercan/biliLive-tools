@@ -89,6 +89,14 @@ const router = createRouter({
           },
         },
         {
+          path: "/douyinGuard",
+          name: "DouyinGuard",
+          component: () => import("../pages/Tools/pages/DouyinGuard.vue"),
+          meta: {
+            title: "抖音加固监控",
+          },
+        },
+        {
           path: "/biliDownload",
           name: "BiliDownload",
           component: () => import("../pages/Tools/pages/Video/index.vue"),

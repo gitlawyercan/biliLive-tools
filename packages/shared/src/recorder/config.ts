@@ -124,6 +124,9 @@ export default class RecorderConfig {
             return undefined;
           }
         } else if (key === "proxy") {
+          if (setting.providerId === "DouYin") {
+            return get(globalConfig, "douyin.proxy");
+          }
           if (setting.providerId === "TikTok") {
             return get(globalConfig, "tiktok.proxy");
           }

@@ -427,6 +427,7 @@ export const APP_DEFAULT_CONFIG: AppConfig = {
       cookie: "",
       cookiePool: "",
       cookieMode: "all",
+      proxy: "",
       doubleScreen: true,
       api: "web",
       checkInterval: undefined,
