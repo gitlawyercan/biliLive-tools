@@ -266,6 +266,7 @@ const checkLiveStatusAndRecord: Recorder["checkLiveStatusAndRecord"] = async fun
       api: this.api as APIType,
       uid: this.uid,
       proxy: this.proxy,
+      rejectCache: true,
     });
     this.liveInfo = liveInfo;
     isLiveRadio = liveInfo.isLiveRadio;
@@ -354,6 +355,13 @@ const checkLiveStatusAndRecord: Recorder["checkLiveStatusAndRecord"] = async fun
   } catch (err) {
     if (isNodeCooldownError(err) && !isManualStart) {
       this.tempStopIntervalCheck = true;
+      return null;
+    }
+    // 状态探测判定在播但取流时发现实际已下播（常见于刚下播或不同接口状态短暂不一致），
+    // 视为正常下播静默返回，不记为检查失败/房间冷却。
+    if (err instanceof Error && err.message.includes("It must be called getStream when living")) {
+      this.emit("stateChange", { state: "idle" });
+      this.tempStopIntervalCheck = false;
       return null;
     }
     if (qualityRetryLeft > 0) await this.cache.set("qualityRetryLeft", qualityRetryLeft - 1);

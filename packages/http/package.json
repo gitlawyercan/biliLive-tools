@@ -1,6 +1,6 @@
 {
   "name": "@biliLive-tools/http",
-  "version": "4.3.2",
+  "version": "4.3.2-fix1",
   "type": "module",
   "description": "",
   "main": "./lib/index.js",

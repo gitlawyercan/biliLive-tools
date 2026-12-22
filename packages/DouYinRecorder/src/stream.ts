@@ -1,5 +1,5 @@
-import { getRoomInfo, selectRandomAPI } from "./douyin_api.js";
-import { getRoomInfoCached } from "./roomInfoCache.js";
+import { selectRandomAPI } from "./douyin_api.js";
+import { getRoomInfoCached, getRoomInfoWithFallback } from "./roomInfoCache.js";
 
 import type { Recorder } from "@bililive-tools/manager";
 import type { APIType, RealAPIType } from "./types.js";
@@ -12,6 +12,8 @@ export async function getInfo(
     uid?: string | number;
     /** 按房间代理，如 http://127.0.0.1:7890 */
     proxy?: string;
+    /** 跳过 5 秒状态缓存，强制实时探测（录制决策使用） */
+    rejectCache?: boolean;
   },
 ): Promise<{
   living: boolean;
@@ -36,6 +38,7 @@ export async function getInfo(
     api: opts?.api,
     uid: opts?.uid,
     proxy: opts?.proxy,
+    rejectCache: opts?.rejectCache,
   });
   const startTime = new Date();
   return {
@@ -91,12 +94,15 @@ export async function getStream(
       api = "userHTML";
     }
   }
-  const info = await getRoomInfo(opts.channelId, {
+  // 取流也走统一降级链：避免状态探测通过 mobile/webHTML 判定在播，
+  // 而取流只用单一接口（如 web 瞬时 10011 / 返回空）导致误判未开播。
+  const info = await getRoomInfoWithFallback(opts.channelId, {
     doubleScreen: opts.doubleScreen ?? true,
     auth: opts.auth,
     api: api,
     uid: opts.uid,
     proxy: opts.proxy,
+    requireLiving: true,
   });
   if (!info.living) {
     throw new Error("It must be called getStream when living");

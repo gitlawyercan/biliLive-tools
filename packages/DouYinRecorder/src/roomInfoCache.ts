@@ -24,6 +24,12 @@ export interface RoomInfoQueryOpts {
   proxy?: string;
   /** 跳过 5 秒缓存，强制重新请求 */
   rejectCache?: boolean;
+  /**
+   * 必须取得 living=true 的结果才算成功（取流时使用）：
+   * 某些接口会返回 living=false（未开播/状态字段差异/瞬时异常）而不抛错，
+   * 此时继续尝试降级链中的其他接口交叉确认，避免把在播房间误判为未开播。
+   */
+  requireLiving?: boolean;
 }
 
 function cacheTtlMs(): number {
@@ -84,6 +90,8 @@ export async function getRoomInfoWithFallback(
   const requested = (opts.api ?? "web") as APIType;
   const hasUid = opts.uid != null && String(opts.uid).length > 0;
   const errors: string[] = [];
+  /** 可访问但未在播的结果；requireLiving 时会继续尝试其他接口确认 */
+  let notLivingInfo: RoomInfoResult | null = null;
 
   if (isNodeCooledDown()) {
     throw new Error(
@@ -95,13 +103,18 @@ export async function getRoomInfoWithFallback(
   let chain: APIType[];
   if (requested === "balance") {
     try {
-      const info = await globalLoadBalancer.callWithLoadBalance(channelId, {
+      const info = (await globalLoadBalancer.callWithLoadBalance(channelId, {
         auth: opts.auth,
         doubleScreen: opts.doubleScreen,
         uid: opts.uid,
         proxy: opts.proxy,
-      });
-      return info as unknown as RoomInfoResult;
+      })) as unknown as RoomInfoResult;
+      if (!opts.requireLiving || info.living) {
+        return info;
+      }
+      // 负载均衡返回未在播：仍用降级链交叉确认（取流场景）
+      notLivingInfo = info;
+      chain = buildFallbackChain("web", hasUid);
     } catch (error) {
       errors.push(`balance: ${summarizeErrorMessage(error, 100)}`);
       reportNodeRisk(error, "fallback:balance");
@@ -122,6 +135,12 @@ export async function getRoomInfoWithFallback(
         proxy: opts.proxy,
         api,
       });
+      if (opts.requireLiving && !info.living) {
+        // 该接口可访问但显示未开播：记录结果并由下一个接口交叉确认
+        notLivingInfo = info;
+        previousApi = api;
+        continue;
+      }
       if (previousApi) {
         console.warn(
           `[DouYin][降级链] 直播间 ${channelId} 由 ${previousApi} 降级到 ${api} 成功`,
@@ -147,11 +166,14 @@ export async function getRoomInfoWithFallback(
   // 最后一环：浏览器 CDP 兜底
   if (isCdpFallbackEnabled() && findBrowserExecutable()) {
     try {
-      const info = await getRoomInfoViaCdp(channelId);
-      console.warn(
-        `[DouYin][降级链] 直播间 ${channelId} HTTP 接口均失败，CDP 浏览器兜底成功`,
-      );
-      return info as unknown as RoomInfoResult;
+      const info = (await getRoomInfoViaCdp(channelId)) as unknown as RoomInfoResult;
+      if (!opts.requireLiving || info.living) {
+        console.warn(
+          `[DouYin][降级链] 直播间 ${channelId} HTTP 接口均失败，CDP 浏览器兜底成功`,
+        );
+        return info;
+      }
+      notLivingInfo = info;
     } catch (error) {
       errors.push(`cdp: ${summarizeErrorMessage(error, 90)}`);
       console.warn(
@@ -160,6 +182,10 @@ export async function getRoomInfoWithFallback(
     }
   }
 
+  // 所有接口都可访问但均为未开播：返回最近一次未开播结果，由调用方按正常下播处理
+  if (notLivingInfo) {
+    return notLivingInfo;
+  }
   throw new Error(`所有抖音接口均失败（${errors.join("；")}）`);
 }
 

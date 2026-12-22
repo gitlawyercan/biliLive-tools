@@ -34,6 +34,30 @@
 
 [更新历史](https://github.com/renmu123/biliLive-tools/blob/master/CHANGELOG.md)
 
+# DIY 更新日志
+
+## 4.3.2-fix1（2026-12-22）抖音取流一致性与降级链修复
+
+- **修复“检查失败，It must be called getStream when living”误报**：`getStream` 统一走状态探测的接口降级链（`web → webHTML → mobile → userHTML → CDP`），并新增 `requireLiving` 交叉确认；单个接口返回 `living=false` 时不再直接判定未开播，避免状态探测经 `webHTML/mobile` 判在播、取流却用单一接口拿到未开播而报错。
+- **录制决策使用实时探测结果**：自动检查调用 `getInfo` 时跳过 5 秒状态缓存（`rejectCache: true`），防止刚下播的房间因缓存仍被当作在播；状态展示与弹幕等其它场景继续使用 5 秒缓存。
+- **下播/冷却优雅处理**：确认未开播不再记为检查失败、不触发房间冷却、不刷 `Manager error`；节点风控冷却期间自动检查静默跳过，录制中的房间不受影响。
+- 其他：节点级熔断仅在验证码 / 444 / 403 / 429 等节点级风控响应时触发；`html-risk` 仅交给端点冷却与降级链处理；`10011` 需 60 秒内累计 3 次才升级为节点级熔断。
+
+## 4.3.2（2026-12-22）抖音录制五级风控加固与监控看板
+
+- **SecSDK URL 签名**：Web 详情接口支持 `uifid` / `timestamp` / `x-secsdk-web-signature`（`DOUYIN_SECSDK_SALT` 配置盐值，直播 `webcast` 接口继续使用 `a_bogus` 不叠加）。
+- **节点级风控护栏**：全节点请求预算 ≤5 req/s、房间启动 ≤2 间/秒、节点熔断档位 2→4→8→16→30 分钟、同一冷却窗口并发事件合并、冷却 30 分钟无触发自动重置档位。
+- **接口降级链与代理**：状态探测与取流支持 `web → webHTML → mobile → userHTML → CDP` 降级；状态结果 5 秒缓存；支持按房间独立代理与全局 `douyin.proxy`。
+- **监控看板与调试接口**：新增 `GET /douyin/status`、`GET /douyin/metrics`、`POST /douyin/guard/reset`、`POST /douyin/secsdk/sign`，前端新增“抖音加固监控”页面，可查看每分钟请求数、熔断次数、风险类型/状态码统计与 SecSDK 签名调试。
+- **Bug 修复**：重建负载均衡退避状态机，避免失败计数无上限累加导致 `RangeError` 与端点永久封禁；错误摘要与日志去除整页反爬 HTML 与 Cookie 明文。
+
+## 4.3.1-fix1（2026-12-21）基于上游 4.3.0 融合定制功能
+
+- 续传分P数显示：续传弹窗选择历史稿件后显示该稿件的分P数。
+- 批次归档工具：扫描目录按文件名录制时间归档视频到“2026年10月7日第二批”等批次子目录，并同步历史记录路径。
+- 录制文件自动批次归类：按批次边界（默认 06:00 / 17:00）自动将录制文件归入对应批次目录，支持 `{batch}` 等占位符。
+- 抖音单场录播时长上限：按分钟设置单场录制时长上限，到达上限自动停止本场录制。
+
 # 安装
 
 客户端可直接在 [release](https://github.com/renmu123/biliLive-tools/releases) 或 [夸克网盘](https://pan.quark.cn/s/6da253a1ecb8) 中下载，更多内容见[文档](https://docs.irenmu.com/guide/installation.html)
