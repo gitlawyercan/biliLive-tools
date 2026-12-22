@@ -101,7 +101,7 @@ export async function getRoomInfoWithFallback(
         uid: opts.uid,
         proxy: opts.proxy,
       });
-      return info as RoomInfoResult;
+      return info as unknown as RoomInfoResult;
     } catch (error) {
       errors.push(`balance: ${summarizeErrorMessage(error, 100)}`);
       reportNodeRisk(error, "fallback:balance");
@@ -151,7 +151,7 @@ export async function getRoomInfoWithFallback(
       console.warn(
         `[DouYin][降级链] 直播间 ${channelId} HTTP 接口均失败，CDP 浏览器兜底成功`,
       );
-      return info as RoomInfoResult;
+      return info as unknown as RoomInfoResult;
     } catch (error) {
       errors.push(`cdp: ${summarizeErrorMessage(error, 90)}`);
       console.warn(
