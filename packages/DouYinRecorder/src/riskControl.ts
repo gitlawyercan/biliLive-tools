@@ -44,14 +44,18 @@ export function isRiskControlError(error: unknown): boolean {
   if (!msg) return false;
   const patterns = [
     "10011",
+    "444",
     "verify_required",
     "403",
     "当前服务繁忙",
     "Request params error",
     "Uifid Not Found",
     "ArgusSecurityPlugin",
+    "argus-csp-token",
+    "userhtml页面没有正常加载",
     "uifid",
     "verifyFp",
+    "captcha",
     "需要验证码",
     "验证码",
     "Blocked by",

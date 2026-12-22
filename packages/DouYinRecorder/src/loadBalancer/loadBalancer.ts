@@ -4,8 +4,26 @@ import { isRiskControlError } from "../riskControl.js";
 
 export { isRiskControlError };
 
-/** 风控指数退避档位：1min → 5min → 30min（封顶） */
-const RISK_COOLDOWN_LADDER = [60e3, 5 * 60e3, 30 * 60e3];
+/** 风控指数退避档位：1min → 5min → 10min（封顶，避免长时间全端点不可用） */
+const RISK_COOLDOWN_LADDER = [60e3, 5 * 60e3, 10 * 60e3];
+
+/** 非风控连续失败的封禁时长上限，避免 failureCount 累加导致 Date 溢出 / 永久封禁 */
+const MAX_ENDPOINT_BLOCK_MS = 10 * 60e3;
+
+/** 错误摘要：去掉 HTML/多余空白并截断，避免把整页反爬 HTML 或 Cookie 写入日志 */
+function summarizeError(error: unknown): string {
+  const raw =
+    typeof error === "string"
+      ? error
+      : error instanceof Error
+        ? error.message
+        : String(error);
+  const cleaned = raw
+    .replace(/<[^>]*>/g, " ")
+    .replace(/\s+/g, " ")
+    .trim();
+  return cleaned.length > 180 ? `${cleaned.slice(0, 180)}…` : cleaned;
+}
 
 /**
  * API 负载均衡器类
@@ -51,32 +69,36 @@ export class APILoadBalancer {
   /**
    * 获取下一个可用的 API 端点
    * 使用加权轮询算法，优先选择权重高且未被禁用的端点
+   * @param excluded 本轮调用中已经失败过的端点，避免同一轮重复打同一个端点
    */
-  private getNextEndpoint(): APIEndpointStatus | null {
+  private getNextEndpoint(excluded: Set<APIType> = new Set()): APIEndpointStatus | null {
     const now = Date.now();
 
     // 清理过期的禁用状态与过期的风控冷却
     this.endpoints.forEach((status) => {
       if (status.isBlocked && now >= status.nextRetryTime) {
         status.isBlocked = false;
-        status.failureCount = Math.max(0, status.failureCount - 1); // 部分恢复
+        status.nextRetryTime = 0;
+        // 封锁到期后完全重置，避免旧 failureCount 继续把时长指数放大
+        status.failureCount = 0;
       }
       if (status.riskCooldownUntil && now >= status.riskCooldownUntil) {
         status.riskCooldownUntil = undefined;
       }
     });
 
-    // 获取可用的端点（【#3】风控冷却中的接口不参与调度）
+    // 获取可用的端点（风控冷却中 / 本轮已失败过的端点不参与调度）
     const availableEndpoints = this.endpoints.filter(
-      (status) => !status.isBlocked && !status.riskCooldownUntil,
+      (status) =>
+        !status.isBlocked &&
+        !status.riskCooldownUntil &&
+        !excluded.has(status.endpoint.name),
     );
 
     if (availableEndpoints.length === 0) {
-      // 【#3】全部都在风控冷却中：取冷却剩余最短的一个保底，避免直接抛错导致整轮放弃
-      const cooling = this.endpoints
-        .filter((s) => s.riskCooldownUntil)
-        .sort((a, b) => (a.riskCooldownUntil ?? 0) - (b.riskCooldownUntil ?? 0));
-      return cooling[0] ?? null;
+      // 所有端点都在冷却/封禁或本轮都已失败：直接返回 null，由调用方快速失败，
+      // 不再从冷却中的端点里“保底”继续发请求，避免并发打爆风控等级。
+      return null;
     }
 
     // 按优先级和权重排序
@@ -110,32 +132,51 @@ export class APILoadBalancer {
     const status = this.endpoints.find((s) => s.endpoint.name === apiType);
     if (!status) return;
 
-    status.failureCount++;
-    status.lastFailureTime = Date.now();
+    const now = Date.now();
+    status.lastFailureTime = now;
 
-    // 【#3 冷却退避】风控响应不等 3 次阈值，立即进入指数退避冷却，
-    // 避免"限流后继续猛打 → 风控等级升级 → 所有接口全灭"的恶性循环
-    //（2026-10 生产日志实锤场景）。
+    // 【#3 冷却退避】风控响应不等 3 次阈值，立即进入指数退避冷却；
+    // 同一冷却窗口内的并发失败不重复升级、不延长冷却。
     if (isRiskControlError(error)) {
+      if (status.riskCooldownUntil && now < status.riskCooldownUntil) {
+        return;
+      }
       status.riskFailLevel = Math.min((status.riskFailLevel ?? 0) + 1, RISK_COOLDOWN_LADDER.length);
       const delay = RISK_COOLDOWN_LADDER[Math.min(status.riskFailLevel - 1, RISK_COOLDOWN_LADDER.length - 1)];
-      status.riskCooldownUntil = Date.now() + delay;
+      status.riskCooldownUntil = now + delay;
+      status.failureCount = 0;
+      status.isBlocked = false;
+      status.nextRetryTime = 0;
       console.warn(
-        `[DouYin][冷却退避] API ${apiType} 检测到风控响应(10011/403/verify_required)，进入冷却 ${Math.round(delay / 1000)}s（第 ${status.riskFailLevel} 级）`,
+        `[DouYin][冷却退避] API ${apiType} 检测到风控响应，进入冷却 ${Math.round(delay / 1000)}s（第 ${status.riskFailLevel} 级）：${summarizeError(error)}`,
       );
       return;
     }
 
-    // 如果失败次数超过阈值，禁用该端点
+    // 已处于封禁窗口内时，忽略并发到达的失败，避免同一批请求把计数和时间无限放大
+    if (status.isBlocked && now < status.nextRetryTime) {
+      return;
+    }
+
+    status.failureCount++;
+
     if (status.failureCount >= this.config.maxFailures) {
+      // 指数增长设上限并限制指数项，确保永远是一个有限、可恢复的时长
+      const exponent = Math.min(
+        Math.max(0, status.failureCount - this.config.maxFailures),
+        4,
+      );
+      const rawDuration =
+        this.config.blockDuration * Math.pow(this.config.retryMultiplier, exponent);
+      const blockDuration = Number.isFinite(rawDuration)
+        ? Math.min(rawDuration, MAX_ENDPOINT_BLOCK_MS)
+        : MAX_ENDPOINT_BLOCK_MS;
+
       status.isBlocked = true;
-      const blockDuration =
-        this.config.blockDuration *
-        Math.pow(this.config.retryMultiplier, status.failureCount - this.config.maxFailures);
-      status.nextRetryTime = Date.now() + blockDuration;
+      status.nextRetryTime = now + blockDuration;
 
       console.warn(
-        `API ${apiType} has been blocked due to ${status.failureCount} failures. Next retry at: ${(new Date(status.nextRetryTime).toISOString(), error.message)}`,
+        `[DouYin][端点退避] API ${apiType} 连续失败 ${status.failureCount} 次，暂时禁用 ${Math.round(blockDuration / 1000)}s：${summarizeError(error)}`,
       );
     }
   }
@@ -147,22 +188,12 @@ export class APILoadBalancer {
     const status = this.endpoints.find((s) => s.endpoint.name === apiType);
     if (!status) return;
 
-    // 【#3 冷却退避】成功一次立即清零风控状态，快速恢复满速调度
-    if (status.riskCooldownUntil || status.riskFailLevel) {
-      status.riskCooldownUntil = undefined;
-      status.riskFailLevel = 0;
-    }
-
-    // 成功调用后，减少失败计数
-    if (status.failureCount > 0) {
-      status.failureCount = Math.max(0, status.failureCount - 1);
-    }
-
-    // 如果之前被禁用，现在可以恢复
-    if (status.isBlocked && status.failureCount === 0) {
-      status.isBlocked = false;
-      status.nextRetryTime = 0;
-    }
+    // 成功一次即完全恢复该端点（清零风控等级与失败计数）
+    status.failureCount = 0;
+    status.isBlocked = false;
+    status.nextRetryTime = 0;
+    status.riskCooldownUntil = undefined;
+    status.riskFailLevel = 0;
   }
 
   /**
@@ -188,16 +219,18 @@ export class APILoadBalancer {
     uid: string;
   }> {
     const maxAttempts = this.endpoints.length;
+    const tried = new Set<APIType>();
     let lastError: Error | null = null;
 
     for (let attempt = 0; attempt < maxAttempts; attempt++) {
-      const endpointStatus = this.getNextEndpoint();
+      const endpointStatus = this.getNextEndpoint(tried);
 
       if (!endpointStatus) {
-        throw new Error("所有 API 端点都不可用，请稍后重试");
+        break;
       }
 
       const apiType = endpointStatus.endpoint.name;
+      tried.add(apiType);
 
       try {
         const result = await getRoomInfo(webRoomId, {
@@ -209,22 +242,19 @@ export class APILoadBalancer {
         this.recordSuccess(apiType);
         return result;
       } catch (error) {
-        lastError = error as Error;
+        lastError = error instanceof Error ? error : new Error(String(error));
         this.recordFailure(apiType, lastError);
 
         console.warn(
-          `API ${apiType} failed (attempt ${attempt + 1}/${maxAttempts}):`,
-          lastError.message,
+          `[DouYin][负载均衡] API ${apiType} 失败(${attempt + 1}/${maxAttempts})：${summarizeError(lastError)}`,
         );
-
-        // 如果这是最后一次尝试，或者没有更多可用端点，则抛出错误
-        if (attempt === maxAttempts - 1) {
-          break;
-        }
       }
     }
 
-    throw new Error(`所有 API 调用都失败了。最后一个错误: ${lastError?.message || "未知错误"}`);
+    if (!lastError) {
+      throw new Error("所有 API 端点都不可用，请稍后重试");
+    }
+    throw new Error(`所有 API 调用都失败了。最后一个错误: ${summarizeError(lastError)}`);
   }
 
   /**
@@ -244,6 +274,8 @@ export class APILoadBalancer {
       status.lastFailureTime = 0;
       status.isBlocked = false;
       status.nextRetryTime = 0;
+      status.riskCooldownUntil = undefined;
+      status.riskFailLevel = 0;
     }
   }
 
@@ -256,6 +288,8 @@ export class APILoadBalancer {
       status.lastFailureTime = 0;
       status.isBlocked = false;
       status.nextRetryTime = 0;
+      status.riskCooldownUntil = undefined;
+      status.riskFailLevel = 0;
     });
   }
 

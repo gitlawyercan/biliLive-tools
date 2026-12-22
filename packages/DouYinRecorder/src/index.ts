@@ -150,6 +150,21 @@ const ROOM_COOLDOWN_THRESHOLD = 3;
 /** 以默认检查间隔估算"轮"的时长（录制器无法直接感知调度间隔） */
 const ROOM_ROUND_MS = 120_000;
 
+/** 错误摘要：去掉 HTML/多余空白并截断，避免把整页反爬 HTML 或 Cookie 写进日志 */
+function summarizeError(error: unknown): string {
+  const raw =
+    typeof error === "string"
+      ? error
+      : error instanceof Error
+        ? error.message
+        : String(error);
+  const cleaned = raw
+    .replace(/<[^>]*>/g, " ")
+    .replace(/\s+/g, " ")
+    .trim();
+  return cleaned.length > 200 ? `${cleaned.slice(0, 200)}…` : cleaned;
+}
+
 function recordRoomCheckFailure(channelId: string): void {
   const entry = roomCooldownMap.get(channelId) ?? { consecutiveFailures: 0, skipUntil: 0 };
   entry.consecutiveFailures++;
@@ -250,9 +265,9 @@ const checkLiveStatusAndRecord: Recorder["checkLiveStatusAndRecord"] = async fun
     }
     this.emit("stateChange", {
       state: "check-error",
-      msg: `检查失败，` + (error instanceof Error ? error.message : String(error)),
+      msg: `检查失败，` + summarizeError(error),
     });
-    throw error;
+    throw new Error(summarizeError(error));
   }
 
   // 本场额度已用尽 —— 与「被 ban」等效：停掉本场检查，等下一场。
@@ -309,9 +324,9 @@ const checkLiveStatusAndRecord: Recorder["checkLiveStatusAndRecord"] = async fun
 
     this.emit("stateChange", {
       state: "check-error",
-      msg: `检查失败，` + (err instanceof Error ? err.message : String(err)),
+      msg: `检查失败，` + summarizeError(err),
     });
-    throw err;
+    throw new Error(summarizeError(err));
   }
   const { owner, title, liveStartTime, recordStartTime } = this.liveInfo;
 
