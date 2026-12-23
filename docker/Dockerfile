@@ -1,7 +1,8 @@
 # ============================================
 # 模型下载阶段（仅后端和全栈镜像使用）
 # ============================================
-FROM node:24.18 AS models
+# 模型文件与架构无关，固定在构建机原生架构下载，避免在 arm64 QEMU 下执行 curl/校验
+FROM --platform=$BUILDPLATFORM node:24.18 AS models
 WORKDIR /models
 RUN curl --fail --location --retry 3 --connect-timeout 30 --max-time 600 \
     --output yamnet.onnx https://huggingface.co/mydubber-org/yamnet-onnx/resolve/fc1697c/yamnet.onnx && \
@@ -25,9 +26,27 @@ RUN --mount=type=cache,id=pnpm-store,target=/pnpm/store,sharing=locked pnpm inst
 RUN pnpm run build:base
 
 # ============================================
-# 前端构建阶段
+# 前端构建公共层（原生构建机架构）
 # ============================================
-FROM base AS frontend-build
+# 前端产物（HTML/JS/CSS）与架构无关；如果放在目标架构阶段里，
+# multi-arch 构建时会在 QEMU arm64 下跑 vue-tsc + vite，极易长时间卡住。
+# 因此前端统一在 $BUILDPLATFORM（GitHub runner 的 amd64）上构建一次，
+# 再由 frontend / fullstack 两个目标架构阶段直接 COPY 产物。
+FROM --platform=$BUILDPLATFORM node:24.18 AS web-base
+ENV PNPM_HOME="/pnpm"
+ENV PATH="$PNPM_HOME:$PATH"
+ENV BILILIVE_DOCKER_BUILD=1
+RUN corepack enable && corepack prepare pnpm@11.5.0 --activate
+
+WORKDIR /app
+COPY . .
+RUN --mount=type=cache,id=pnpm-store-web,target=/pnpm/store,sharing=locked pnpm install --store-dir=/pnpm/store --frozen-lockfile --ignore-scripts
+RUN pnpm run build:base
+
+# ============================================
+# 前端构建阶段（原生架构执行）
+# ============================================
+FROM web-base AS frontend-build
 ARG VITE_DEFAULT_SERVER=http://127.0.0.1:18010
 ARG VITE_FULLSTACK=false
 ENV VITE_DEFAULT_SERVER=${VITE_DEFAULT_SERVER}

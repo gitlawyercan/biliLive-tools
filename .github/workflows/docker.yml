@@ -5,11 +5,17 @@ on:
     tags:
       - "*"
   workflow_dispatch:
+    inputs:
+      image_tag:
+        description: "manual-build 推送的镜像标签（默认 test）；需要构建历史版本时可指定其版本号"
+        required: false
+        default: "test"
 
 jobs:
   build:
     if: github.event_name == 'push'
     runs-on: ubuntu-22.04
+    timeout-minutes: 90
     strategy:
       matrix:
         service: [frontend, backend, fullstack]
@@ -74,6 +80,7 @@ jobs:
   manual-build:
     if: github.event_name == 'workflow_dispatch'
     runs-on: ubuntu-latest
+    timeout-minutes: 90
     strategy:
       matrix:
         service: [frontend, backend, fullstack]
@@ -111,8 +118,8 @@ jobs:
           cache-from: type=gha,scope=${{ matrix.service }}
           cache-to: type=gha,mode=max,scope=${{ matrix.service }}
           tags: |
-            ${{ secrets.DOCKER_USERNAME }}/bililive-tools-${{ matrix.service }}:test
-            ghcr.io/${{ github.repository_owner }}/bililive-tools-${{ matrix.service }}:test
+            ${{ secrets.DOCKER_USERNAME }}/bililive-tools-${{ matrix.service }}:${{ github.event.inputs.image_tag || 'test' }}
+            ghcr.io/${{ github.repository_owner }}/bililive-tools-${{ matrix.service }}:${{ github.event.inputs.image_tag || 'test' }}
 
       - name: Build and push fullstack image
         uses: docker/build-push-action@v6
@@ -128,5 +135,5 @@ jobs:
             VITE_DEFAULT_SERVER=/api
             VITE_FULLSTACK=true
           tags: |
-            ${{ secrets.DOCKER_USERNAME }}/bililive-tools:test
-            ghcr.io/${{ github.repository_owner }}/bililive-tools:test
+            ${{ secrets.DOCKER_USERNAME }}/bililive-tools:${{ github.event.inputs.image_tag || 'test' }}
+            ghcr.io/${{ github.repository_owner }}/bililive-tools:${{ github.event.inputs.image_tag || 'test' }}
