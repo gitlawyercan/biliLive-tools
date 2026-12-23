@@ -7,8 +7,11 @@ import { getTtwidPoolStatus } from "./ttwidPool.js";
 import { getSecSdkStatus, signSecSdkUrl } from "./secsdk.js";
 import { clearRoomInfoCache, getRoomInfoCacheStatus } from "./roomInfoCache.js";
 import { getCdpFallbackStatus } from "./cdpFallback.js";
+import { getCookiePoolSnapshot } from "./cookiePool.js";
+import { getSsrGuardStatus, resetSsrGuard } from "./ssrGuard.js";
+import { getDouyinWebProfileStatus } from "./douyin_headers.js";
 
-export function getDouyinGuardStatus() {
+export function getDouyinGuardStatus(options: { cookiePool?: string } = {}) {
   const guard = getNodeGuardStatus();
   return {
     nodeGuard: guard,
@@ -18,6 +21,9 @@ export function getDouyinGuardStatus() {
     secsdk: getSecSdkStatus(),
     roomCache: getRoomInfoCacheStatus(),
     cdpFallback: getCdpFallbackStatus(),
+    cookiePool: getCookiePoolSnapshot(options.cookiePool),
+    ssrGuard: getSsrGuardStatus(),
+    webProfile: getDouyinWebProfileStatus(),
   };
 }
 
@@ -28,6 +34,7 @@ export function getDouyinMetrics() {
     roomCache: getRoomInfoCacheStatus(),
     ttwidPool: getTtwidPoolStatus(),
     cdpFallback: getCdpFallbackStatus(),
+    ssrGuard: getSsrGuardStatus(),
   };
 }
 
@@ -35,6 +42,7 @@ export function resetDouyinGuard(options: { resetMetrics?: boolean } = {}) {
   resetNodeGuard({ resetMetrics: options.resetMetrics === true });
   globalLoadBalancer.resetAllEndpoints();
   clearRoomInfoCache();
+  resetSsrGuard({ resetMetrics: options.resetMetrics === true });
   return getDouyinGuardStatus();
 }
 

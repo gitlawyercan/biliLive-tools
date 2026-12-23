@@ -12,7 +12,7 @@
  * 已建立的录制连接（ffmpeg / 弹幕 websocket）不受节点冷却影响，
  * 冷却只拦截新的房间探测与重连。
  */
-import { classifyRiskError, summarizeErrorMessage, type RiskType } from "./riskControl.js";
+import { classifyRiskDecision, summarizeErrorMessage, type RiskType } from "./riskControl.js";
 
 function envNumber(name: string, fallback: number, min = 1): number {
   const raw = process.env[name];
@@ -31,26 +31,17 @@ const METRIC_SERIES_SECONDS = 120;
 const RECENT_TRIGGER_LIMIT = 20;
 
 /**
- * 触发"整节点熔断"的硬风控类型：
- * 验证码 / 444 / 403 / 429 等属于出口 IP 或设备级限制，直接影响全部房间。
- * 注意：
- *  - html-risk（例如 userHTML 返回 JS 挑战页、解析失败）只代表单个接口不可用，
- *    由负载均衡的端点冷却 + 降级链处理，不应冻结整个节点；
- *  - 10011（当前服务繁忙）常见于个别请求瞬时限流，降级到 webHTML/mobile 往往即可成功，
- *    需 60 秒内累计 3 次才升级为节点级熔断。
+ * 只有节点级风控类型才触发整节点熔断：
+ *  - 403 / 444 / 429 / captcha：出口 IP 或设备级限制，影响全部房间
+ *  - 10011：默认只冷却端点，60 秒内累计 3 次才升级为节点冷却
+ * 其余类型（403-uifid / 403-signature / 403-validate / html-risk / empty 等）
+ * 只做统计，分别由账号池冷却、端点冷却或降级链处理，不再冻结整个节点。
  */
-const NODE_BREAKER_HARD_TYPES = new Set<RiskType>([
-  "403-uifid",
-  "403-signature",
-  "403-validate",
-  "403",
-  "444",
-  "429",
-  "captcha",
-]);
 const SOFT_RISK_WINDOW_MS = 60_000;
 const SOFT_RISK_THRESHOLD = 3;
 const softRiskHitTimestamps: number[] = [];
+/** 同一个错误对象可能经过请求拦截器、负载均衡、降级链多层上报，只统计/处理一次 */
+const reportedRiskErrors = new WeakSet<object>();
 
 const sleep = (ms: number) => new Promise<void>((resolve) => setTimeout(resolve, ms));
 
@@ -243,15 +234,22 @@ export function getNodeCooldownRemainingMs(): number {
  * 非风控错误直接忽略；同一冷却窗口内的并发事件只做合并计数，不重复升级。
  */
 export function reportNodeRisk(error: unknown, source = "unknown"): boolean {
-  const type = classifyRiskError(error);
-  if (!type) return false;
+  const decision = classifyRiskDecision(error);
+  if (!decision) return false;
 
+  // 同一个错误对象只统计一次（拦截器 / 负载均衡 / 降级链会重复上报同一个 error）
+  if (error && typeof error === "object") {
+    if (reportedRiskErrors.has(error)) return isNodeCooledDown();
+    reportedRiskErrors.add(error);
+  }
+
+  const type = decision.type;
   const now = Date.now();
   metrics.riskTypeCounts[type] = (metrics.riskTypeCounts[type] ?? 0) + 1;
 
-  // 非节点级硬风控：只计数并交给端点冷却/降级链处理，不冻结整节点
-  if (!NODE_BREAKER_HARD_TYPES.has(type)) {
-    if (type !== "10011") {
+  // 非节点级风控：只计数并交给端点冷却 / 账号冷却 / 降级链处理，不冻结整节点
+  if (!decision.actions.includes("trip_node")) {
+    if (!decision.actions.includes("soft_node")) {
       return false;
     }
     while (

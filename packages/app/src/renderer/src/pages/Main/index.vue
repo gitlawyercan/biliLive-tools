@@ -439,7 +439,7 @@ const menuOptions = computed<MenuOption[]>(() => {
               name: "DouyinGuard",
             },
           },
-          { default: () => "抖音加固监控" },
+          { default: () => "抖音加固风控" },
         ),
     },
   ];

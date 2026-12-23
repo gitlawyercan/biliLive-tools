@@ -93,7 +93,7 @@ const router = createRouter({
           name: "DouyinGuard",
           component: () => import("../pages/Tools/pages/DouyinGuard.vue"),
           meta: {
-            title: "抖音加固监控",
+            title: "抖音加固风控",
           },
         },
         {

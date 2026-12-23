@@ -117,7 +117,7 @@ export async function getRoomInfoWithFallback(
       chain = buildFallbackChain("web", hasUid);
     } catch (error) {
       errors.push(`balance: ${summarizeErrorMessage(error, 100)}`);
-      reportNodeRisk(error, "fallback:balance");
+      // 负载均衡内部已对每个端点错误上报并做端点/节点分级处理，这里不再重复上报
       // 负载均衡已尝试过全部 HTTP 端点，失败后直接进入 CDP 兜底
       chain = [];
     }

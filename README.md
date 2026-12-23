@@ -36,6 +36,14 @@
 
 # DIY 更新日志
 
+## 4.3.4-fix1（2026-12-23）抖音账号池、风控解耦、SSR 独立限频与 Web 参数对齐
+
+- **多账号 Cookie 池增强**：新增「抖音加固风控 → 抖音账号池」可视化管理（备注名、Cookie、单独启用/停用、保存、重置冷却、立即测活）；按直播间号哈希均匀分配账号并固定房间绑定；账号级全局冷却（5→15→60 分钟）；新增 `/douyin/cookie-pool`（GET/POST）、`/cookie-pool/reset`、`/cookie-pool/probe`；可选定时测活（`DOUYIN_COOKIE_PROBE_INTERVAL_MS`）。
+- **错误类型与端点解耦**：`classifyRiskDecision` 按凭据/签名/端点/通道/节点分层处置；`403-uifid` 冷却账号并短暂冷却端点、`403-signature/validate` 仅端点短冷却、`html-risk` 仅通道端点冷却、`403/444/429/验证码` 才触发节点熔断、`10011` 60 秒内 3 次升级节点冷却；同一错误对象多层上报自动去重，房间退避不再叠加节点/账号级错误。
+- **直播页 SSR 独立通道**：`webHTML` 拆分为 `ssrRoom.ts` 独立请求与 `ssrGuard.ts` 限频（默认全局间隔 2 秒、单房间 10 分钟、并发 1、通道风控冷却 5→15→30 分钟），SSR 错误标记 `[SSR-CHANNEL]` 只冷却 SSR/webHTML 不熔断节点；新增验证码页/空壳 SPA 页识别。
+- **Web 参数指纹对齐**：`webcast/room/web/enter` 使用同源 `DouyinWebProfile`（UA、Client Hints、`browser_*`、`version_code=170400`、`version_name=17.4.0`、`update_version_code=170400`、`webcast_sdk_version=2450`，支持环境变量覆盖），签名前一次性组装参数并在 Cookie 存在时附带 `msToken`/`verifyFp`。
+- **界面合并**：菜单/页面统一为「抖音加固风控」，Cookie 池输入统一到抖音账号池卡片，集中展示账号池字段、SSR 通道状态/统计、Web 参数指纹与 SecSDK 自动签名状态。
+
 ## 4.3.2-fix1（2026-12-22）抖音取流一致性与降级链修复
 
 - **修复“检查失败，It must be called getStream when living”误报**：`getStream` 统一走状态探测的接口降级链（`web → webHTML → mobile → userHTML → CDP`），并新增 `requireLiving` 交叉确认；单个接口返回 `living=false` 时不再直接判定未开播，避免状态探测经 `webHTML/mobile` 判在播、取流却用单一接口拿到未开播而报错。

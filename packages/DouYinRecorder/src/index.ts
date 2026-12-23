@@ -27,8 +27,13 @@ import {
   shouldProbeNow,
   syncSession,
 } from "./maxDuration.js";
-import { getActiveCookie, reportCookieFailure, reportCookieSuccess } from "./cookiePool.js";
-import { isRiskControlError, isUifidRiskError } from "./riskControl.js";
+import {
+  getActiveCookie,
+  registerCookiePoolRecorder,
+  reportCookieFailure,
+  reportCookieSuccess,
+} from "./cookiePool.js";
+import { classifyRiskDecision } from "./riskControl.js";
 import { acquireRoomStartSlot, isNodeCooledDown, isNodeCooldownError, recordRoomStartMetric } from "./nodeGuard.js";
 
 import DouYinDanmaClient from "douyin-danma-listener";
@@ -141,6 +146,9 @@ function createRecorder(opts: RecorderCreateOpts): Recorder {
     },
   });
 
+  // 注册到账号池状态表：即使房间尚未开始检查，也能在监控面板看到分配关系
+  registerCookiePoolRecorder(recorder);
+
   return recorderWithSupportUpdatedEvent;
 }
 
@@ -181,6 +189,23 @@ function recordRoomCheckFailure(channelId: string): void {
     );
   }
   roomCooldownMap.set(channelId, entry);
+}
+
+/**
+ * 是否应计入房间级连续失败退避：
+ *  - 节点级熔断 / 账号级失效 / 10011 限流 由节点熔断、账号池、降级链处理，不再叠房间退避
+ *  - 其余（网络错误、解析失败、HTML 通道异常、空响应等）继续计房间失败
+ */
+function shouldCountRoomFailure(error: unknown): boolean {
+  const decision = classifyRiskDecision(error);
+  if (!decision) return true;
+  if (decision.actions.includes("trip_node") || decision.actions.includes("soft_node")) {
+    return false;
+  }
+  if (decision.actions.includes("cool_cookie") || decision.actions.includes("cool_endpoint_short")) {
+    return false;
+  }
+  return true;
 }
 
 const checkLiveStatusAndRecord: Recorder["checkLiveStatusAndRecord"] = async function ({
@@ -289,14 +314,19 @@ const checkLiveStatusAndRecord: Recorder["checkLiveStatusAndRecord"] = async fun
       this.tempStopIntervalCheck = true;
       return null;
     }
-    recordRoomCheckFailure(this.channelId);
-    if (activeCookie && isRiskControlError(error)) {
-      reportCookieFailure(this, activeCookie, error);
-      if (isUifidRiskError(error)) {
+    if (activeCookie) {
+      const decision = classifyRiskDecision(error);
+      if (decision?.actions.includes("cool_cookie")) {
+        reportCookieFailure(this, activeCookie, error);
+      }
+      if (decision?.type === "403-uifid") {
         console.warn(
           "[DouYin][UIFID] 当前 Cookie 缺少 UIFID/Argus 设备信息，建议在浏览器重新登录后更新 Cookie",
         );
       }
+    }
+    if (shouldCountRoomFailure(error)) {
+      recordRoomCheckFailure(this.channelId);
     }
     this.emit("stateChange", {
       state: "check-error",
@@ -365,8 +395,11 @@ const checkLiveStatusAndRecord: Recorder["checkLiveStatusAndRecord"] = async fun
       return null;
     }
     if (qualityRetryLeft > 0) await this.cache.set("qualityRetryLeft", qualityRetryLeft - 1);
-    if (activeCookie && isRiskControlError(err)) {
-      reportCookieFailure(this, activeCookie, err);
+    if (activeCookie) {
+      const decision = classifyRiskDecision(err);
+      if (decision?.actions.includes("cool_cookie")) {
+        reportCookieFailure(this, activeCookie, err);
+      }
     }
 
     this.emit("stateChange", {

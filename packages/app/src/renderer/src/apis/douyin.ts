@@ -20,8 +20,41 @@ export interface DouyinSecSdkSignResult {
   saltConfigured: boolean;
 }
 
+export interface DouyinCookieAccount {
+  id?: string;
+  name?: string;
+  cookie: string;
+  enabled?: boolean;
+}
+
+export interface DouyinCookieAccountView extends DouyinCookieAccount {
+  id: string;
+  name: string;
+  enabled: boolean;
+}
+
+export interface DouyinCookiePoolResponse {
+  accounts: DouyinCookieAccountView[];
+  poolText: string;
+  status: any;
+}
+
+export interface DouyinCookiePoolProbeResponse {
+  result: {
+    skipped?: boolean;
+    reason?: string;
+    at: number;
+    checked: number;
+    ok: number;
+    failed: number;
+    inconclusive: number;
+    errors?: string[];
+  };
+  status: any;
+}
+
 /**
- * 抖音加固状态：节点熔断、限速器、端点状态、ttwid 池、SecSDK、状态缓存、CDP 兜底
+ * 抖音加固状态：节点熔断、限速器、端点状态、ttwid 池、SecSDK、状态缓存、CDP 兜底、账号池
  */
 const getStatus = async (): Promise<any> => {
   const res = await request.get(`/douyin/status`);
@@ -45,6 +78,40 @@ const resetGuard = async (payload: { resetMetrics?: boolean } = {}): Promise<any
 };
 
 /**
+ * 账号池列表与健康状态
+ */
+const getCookiePool = async (): Promise<DouyinCookiePoolResponse> => {
+  const res = await request.get(`/douyin/cookie-pool`);
+  return res.data.payload;
+};
+
+/**
+ * 保存账号池（备注名、Cookie、启用状态）
+ */
+const saveCookiePool = async (
+  accounts: DouyinCookieAccount[],
+): Promise<DouyinCookiePoolResponse> => {
+  const res = await request.post(`/douyin/cookie-pool`, { accounts });
+  return res.data.payload;
+};
+
+/**
+ * 清空账号池冷却/失败计数/房间分配游标
+ */
+const resetCookiePool = async (): Promise<DouyinCookiePoolResponse> => {
+  const res = await request.post(`/douyin/cookie-pool/reset`, {});
+  return res.data.payload;
+};
+
+/**
+ * 手动触发一次账号池测活
+ */
+const probeCookiePool = async (): Promise<DouyinCookiePoolProbeResponse> => {
+  const res = await request.post(`/douyin/cookie-pool/probe`, {});
+  return res.data.payload;
+};
+
+/**
  * SecSDK 签名调试：输入 URL/query 与 uifid，返回规范化 query 与签名
  */
 const signSecSdk = async (payload: DouyinSecSdkSignPayload): Promise<DouyinSecSdkSignResult> => {
@@ -56,5 +123,9 @@ export default {
   getStatus,
   getMetrics,
   resetGuard,
+  getCookiePool,
+  saveCookiePool,
+  resetCookiePool,
+  probeCookiePool,
   signSecSdk,
 };

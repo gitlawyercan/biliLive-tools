@@ -21,6 +21,100 @@ export type RiskType =
   | "empty"
   | "other";
 
+/** 风控归属层级：决定由哪个组件采取动作，避免一条接口错误冻结整个节点 */
+export type RiskScope = "credential" | "signature" | "endpoint" | "channel" | "node";
+
+/** 解耦后的风控动作 */
+export type RiskAction =
+  | "cool_cookie"
+  | "cool_endpoint_short"
+  | "cool_endpoint"
+  | "soft_node"
+  | "trip_node";
+
+export interface RiskDecision {
+  type: RiskType;
+  scope: RiskScope;
+  actions: RiskAction[];
+  /** 给日志/看板的处置提示（不包含敏感信息） */
+  hint?: string;
+}
+
+/** 将错误转换为带归属与动作的风控决策；非风控错误返回 null */
+export function classifyRiskDecision(error: unknown): RiskDecision | null {
+  const type = classifyRiskError(error);
+  if (!type) return null;
+  // 直播页 SSR 通道错误即使包含验证码/403 等文本，也只算通道级问题：
+  // 由 SSR 独立冷却与 webHTML 端点冷却处理，不熔断整节点、不冷却账号池。
+  if (errorText(error).toLowerCase().includes("[ssr-channel]")) {
+    return {
+      type,
+      scope: "channel",
+      actions: ["cool_endpoint"],
+      hint: "直播页 SSR 通道错误，仅冷却 SSR 通道/webHTML 端点，不影响整节点",
+    };
+  }
+  switch (type) {
+    case "403-uifid":
+      return {
+        type,
+        scope: "credential",
+        actions: ["cool_cookie", "cool_endpoint_short"],
+        hint: "Cookie 缺少/失效 UIFID，冷却当前账号并换号，不熔断节点",
+      };
+    case "403-signature":
+    case "403-validate":
+      return {
+        type,
+        scope: "signature",
+        actions: ["cool_endpoint_short"],
+        hint: "签名/参数校验失败，短暂冷却该接口并检查 SecSDK 盐值或 Web 参数版本，不冷却账号/节点",
+      };
+    case "403":
+    case "444":
+    case "429":
+    case "captcha":
+      return {
+        type,
+        scope: "node",
+        actions: ["trip_node", "cool_endpoint"],
+        hint: "疑似出口 IP / 节点级限制，熔断节点并暂停新探测",
+      };
+    case "10011":
+      return {
+        type,
+        scope: "endpoint",
+        actions: ["cool_endpoint", "soft_node"],
+        hint: "接口侧限流/参数繁忙，先冷却端点，60 秒内累计 3 次再升级节点冷却",
+      };
+    case "html-risk":
+      return {
+        type,
+        scope: "channel",
+        actions: ["cool_endpoint"],
+        hint: "特定通道 HTML/解析风控，只暂停该接口通道，不影响整节点",
+      };
+    case "empty":
+      return {
+        type,
+        scope: "endpoint",
+        actions: ["cool_endpoint_short"],
+        hint: "接口响应为空/结构异常，短暂冷却后由降级链接管",
+      };
+    default:
+      return {
+        type,
+        scope: "endpoint",
+        actions: ["cool_endpoint_short"],
+        hint: "未归类的风控响应，按接口级短暂冷却处理",
+      };
+  }
+}
+
+export function hasRiskAction(error: unknown, action: RiskAction): boolean {
+  return classifyRiskDecision(error)?.actions.includes(action) ?? false;
+}
+
 /** 从 Cookie 串中提取 UIFID / UIFID_TEMP 原值（用于请求头 uifid） */
 export function getUifidFromCookie(cookie?: string): string | undefined {
   if (!cookie) return undefined;
@@ -131,7 +225,14 @@ export function classifyRiskError(error: unknown): RiskType | null {
   if (lower.includes("403")) {
     return "403";
   }
-  if (lower.includes("empty response") || lower.includes("响应为空") || lower.includes("no room data")) {
+  if (
+    lower.includes("empty response") ||
+    lower.includes("响应为空") ||
+    lower.includes("no room data") ||
+    lower.includes("no match found in html") ||
+    lower.includes("ssr 数据为空") ||
+    lower.includes("ssr 页面为空壳")
+  ) {
     return "empty";
   }
   if (isRiskControlError(error)) {

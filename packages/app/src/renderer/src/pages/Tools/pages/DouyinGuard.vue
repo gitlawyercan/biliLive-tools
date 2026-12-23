@@ -4,7 +4,7 @@
     <n-card size="small" :bordered="true" style="margin-bottom: 12px">
       <template #header>
         <div style="display: flex; align-items: center; gap: 10px">
-          <span>抖音加固监控</span>
+          <span>抖音加固风控</span>
           <span style="font-size: 12px; color: var(--text-3, #999)">
             {{ lastUpdated ? `更新于 ${lastUpdated}` : "尚未加载" }}
           </span>
@@ -166,6 +166,77 @@
 
     <n-card size="small" :bordered="true" style="margin-bottom: 12px">
       <template #header>
+        <span>直播页 SSR 独立通道限频 / Web 参数指纹</span>
+      </template>
+      <div class="limit-grid">
+        <div class="limit-item">
+          <div class="limit-title">SSR 通道状态</div>
+          <n-tag size="small" :type="ssrGuard.cooling ? 'error' : 'success'">
+            {{
+              ssrGuard.cooling
+                ? `冷却中 剩余 ${formatCooldown(ssrGuard.cooldownRemainMs)}`
+                : "正常"
+            }}
+          </n-tag>
+          <div class="limit-sub">
+            并发 {{ ssrGuard.active ?? 0 }} / {{ ssrGuard.config?.maxConcurrency ?? 1 }} · 风险等级
+            {{ ssrGuard.riskLevel ?? 0 }} · 冷却档位
+            {{ ssrCooldownLadderText }} 分钟
+          </div>
+          <div class="limit-sub">
+            全局间隔 {{ ssrGuard.config?.minIntervalMs ?? 0 }}ms · 单房间间隔
+            {{ Math.round((ssrGuard.config?.roomIntervalMs ?? 0) / 60000) }} 分钟 · 最近风险类型
+            {{ ssrGuard.lastRiskType ?? "-" }}
+          </div>
+          <div class="limit-sub">
+            最近调用 {{ formatTime(ssrGuard.metrics?.lastCallAt) }} · 最近成功
+            {{ formatTime(ssrGuard.metrics?.lastSuccessAt) }} · 最近风险
+            {{ formatTime(ssrGuard.lastRiskAt) }}
+          </div>
+          <div v-if="ssrGuard.lastError" class="limit-sub" :title="ssrGuard.lastError">
+            最近错误：{{ ssrGuard.lastError }}
+          </div>
+        </div>
+        <div class="limit-item">
+          <div class="limit-title">SSR 调用统计</div>
+          <div class="limit-sub">
+            总调用 {{ ssrGuard.metrics?.totalCalls ?? 0 }} · 成功
+            {{ ssrGuard.metrics?.successCalls ?? 0 }} · 失败
+            {{ ssrGuard.metrics?.failedCalls ?? 0 }} · 风控
+            {{ ssrGuard.metrics?.riskCount ?? 0 }}
+          </div>
+          <div class="limit-sub">
+            限频跳过 {{ ssrGuard.metrics?.skippedRateLimited ?? 0 }} · 节点冷却跳过
+            {{ ssrGuard.metrics?.skippedNodeCooldown ?? 0 }} · 跟踪房间
+            {{ ssrGuard.trackedRooms ?? 0 }}
+          </div>
+        </div>
+        <div class="limit-item">
+          <div class="limit-title">Web 端参数指纹（webcast/room/web/enter）</div>
+          <div class="stat-sub profile-lines">
+            <div>
+              浏览器：{{ webProfile.browserName ?? "-" }} {{ webProfile.browserVersion ?? "-" }}
+              （{{ webProfile.browserPlatform ?? "-" }}）
+            </div>
+            <div>
+              客户端：version_name {{ webProfile.versionName ?? "-" }} · version_code
+              {{ webProfile.versionCode ?? "-" }} · update_version_code
+              {{ webProfile.updateVersionCode ?? "-" }}
+            </div>
+            <div>webcast_sdk_version：{{ webProfile.webcastSdkVersion ?? "-" }}</div>
+            <div>
+              语言 / 分辨率：{{ webProfile.language ?? "-" }} · {{ webProfile.screen ?? "-" }}
+            </div>
+            <div v-if="webProfile.envKeys?.length" :title="webProfile.envKeys.join(', ')">
+              支持环境变量覆盖：{{ webProfile.envKeys.join("、") }}
+            </div>
+          </div>
+        </div>
+      </div>
+    </n-card>
+
+    <n-card size="small" :bordered="true" style="margin-bottom: 12px">
+      <template #header>
         <span>最近风控触发记录</span>
       </template>
       <n-data-table
@@ -179,7 +250,93 @@
       <div v-if="triggerRows.length === 0" class="empty-tip">最近没有风控触发记录</div>
     </n-card>
 
-    <n-card size="small" :bordered="true">
+    <n-card size="small" :bordered="true" style="margin-bottom: 12px">
+      <template #header>
+        <div style="display: flex; align-items: center; gap: 10px; flex-wrap: wrap">
+          <span>抖音账号池（多账号 Cookie）</span>
+          <span class="stat-sub">{{ poolSummaryText }}</span>
+        </div>
+      </template>
+      <template #header-extra>
+        <div style="display: flex; align-items: center; gap: 8px; flex-wrap: wrap">
+          <n-button size="small" quaternary :loading="poolLoading" @click="loadPool">
+            重新加载
+          </n-button>
+          <n-button size="small" :loading="poolProbing" @click="probePool">立即测活</n-button>
+          <n-button size="small" type="warning" @click="resetPoolCooldown">重置池冷却</n-button>
+          <n-button size="small" type="primary" :loading="poolSaving" @click="savePool">
+            保存账号池
+          </n-button>
+        </div>
+      </template>
+
+      <div v-if="poolAccounts.length === 0" class="empty-tip">
+        还没有配置账号：点击下方「添加账号」粘贴抖音 Cookie。不配置时仍使用设置里的单 Cookie。
+      </div>
+      <div v-for="(row, index) in poolAccounts" :key="row._key" class="pool-row">
+        <div class="pool-row-head">
+          <n-switch v-model:value="row.enabled" size="small" />
+          <n-input
+            v-model:value="row.name"
+            size="small"
+            placeholder="备注名（如 账号A）"
+            style="width: 150px"
+          />
+          <span class="pool-row-index">#{{ index + 1 }}</span>
+          <div class="pool-row-status">
+            <n-tag v-if="!row.enabled" size="small">已停用</n-tag>
+            <template v-else-if="rowStatus(row)">
+              <n-tag
+                size="small"
+                :type="statusTagType(rowStatus(row))"
+                :title="statusTagTitle(rowStatus(row))"
+              >
+                {{ statusTagText(rowStatus(row)) }}
+              </n-tag>
+              <span class="stat-sub" :title="assignedRoomsTitle(rowStatus(row))">
+                成功 {{ rowStatus(row).successCount }} · 失败 {{ rowStatus(row).failureCount }} ·
+                分配 {{ rowStatus(row).assignedRoomCount }} 个直播间
+              </span>
+              <span class="stat-sub">
+                最近使用 {{ formatTime(rowStatus(row).lastUsedAt) }} · 最近成功
+                {{ formatTime(rowStatus(row).lastSuccessAt) }} · 测活
+                {{ probeShortText(rowStatus(row)) }} · 标识
+                {{ rowStatus(row).maskedCookie ?? "-" }}
+              </span>
+              <span
+                v-if="rowStatus(row).lastError"
+                class="stat-sub"
+                :title="rowStatus(row).lastError"
+              >
+                · {{ shortPoolError(rowStatus(row).lastError) }}
+              </span>
+            </template>
+            <n-tag v-else size="small" type="default">未保存</n-tag>
+          </div>
+          <n-button size="small" quaternary type="error" @click="removePoolAccount(index)">
+            删除
+          </n-button>
+        </div>
+        <n-input
+          v-model:value="row.cookie"
+          type="textarea"
+          size="small"
+          :autosize="{ minRows: 1, maxRows: 3 }"
+          placeholder="粘贴完整 Cookie（sessionid=...; ...），仅保存在本地配置"
+        />
+      </div>
+
+      <div class="pool-footer">
+        <n-button size="small" dashed @click="addPoolAccount">+ 添加账号</n-button>
+        <span class="stat-sub">
+          启用 {{ enabledPoolCount }} / 共 {{ poolAccounts.length }} 个账号；新账号按直播间号哈希均匀分配，
+          风控失败自动冷却并切下一条（5 → 15 → 60 分钟）
+        </span>
+      </div>
+      <div class="stat-sub" style="margin-top: 6px">{{ probeStatusText }}</div>
+    </n-card>
+
+    <n-card size="small" :bordered="true" style="margin-bottom: 12px">
       <template #header>
         <span>SecSDK 签名调试（x-secsdk-web-signature）</span>
       </template>
@@ -219,6 +376,14 @@
         </div>
       </div>
       <div class="stat-sub" style="margin-top: 8px">
+        自动签名状态：
+        <n-tag size="small" :type="status?.secsdk?.enabled ? 'success' : 'warning'">
+          {{ status?.secsdk?.enabled ? "已启用" : "未启用" }}
+        </n-tag>
+        · projectId {{ status?.secsdk?.projectId ?? 34 }} · salt
+        {{ status?.secsdk?.saltConfigured ? "已配置" : "未配置" }}
+      </div>
+      <div class="stat-sub" style="margin-top: 8px">
         SecSDK 盐值需从抖音前端 runtime_bundler_34.js 提取并配置到环境变量
         <code>DOUYIN_SECSDK_SALT</code>；直播 webcast 接口仍使用 a_bogus，不会叠加该签名。
       </div>
@@ -229,7 +394,10 @@
 <script setup lang="ts">
 import { useConfirm } from "@renderer/hooks";
 import { douyinApi } from "@renderer/apis";
-import type { DouyinSecSdkSignResult } from "@renderer/apis/douyin";
+import type {
+  DouyinCookiePoolResponse,
+  DouyinSecSdkSignResult,
+} from "@renderer/apis/douyin";
 
 defineOptions({
   name: "DouyinGuard",
@@ -254,6 +422,15 @@ const riskEntries = computed<[string, number][]>(() =>
 const statusEntries = computed<[string, number][]>(() =>
   Object.entries(node.value?.metrics?.statusCounts ?? {}),
 );
+const ssrGuard = computed<any>(() => ({
+  ...(status.value?.ssrGuard ?? {}),
+  cooling: (status.value?.ssrGuard?.cooldownRemainMs ?? 0) > 0,
+}));
+const ssrCooldownLadderText = computed(() => {
+  const ladder: number[] = ssrGuard.value?.config?.cooldownLadderMs ?? [];
+  return ladder.length ? ladder.map((ms) => Math.round(ms / 60000)).join(" → ") : "-";
+});
+const webProfile = computed<any>(() => status.value?.webProfile ?? {});
 const triggerRows = computed<any[]>(() => node.value?.recentTriggers ?? []);
 const maxBar = computed(() => Math.max(1, ...series.value.map((item: any) => item.count ?? 0)));
 
@@ -333,7 +510,7 @@ const resetGuard = async () => {
   const [ok] = await confirm.warning({
     title: "确认重置？",
     content:
-      "将清空节点冷却档位、限速队列、负载均衡端点状态与 5 秒房间状态缓存，不会清空历史指标。",
+      "将清空节点冷却档位、限速队列、负载均衡端点状态、SSR 通道冷却/房间间隔与 5 秒房间状态缓存，不会清空历史指标。",
   });
   if (!ok) return;
   resetting.value = true;
@@ -383,8 +560,232 @@ const runSign = async () => {
   }
 };
 
+// ---------------------------------------------------------------------------
+// 抖音账号池（多账号 Cookie）
+// ---------------------------------------------------------------------------
+interface PoolRow {
+  _key: string;
+  id?: string;
+  savedCookie?: string;
+  name: string;
+  cookie: string;
+  enabled: boolean;
+}
+
+let poolKeySeed = 0;
+const poolAccounts = ref<PoolRow[]>([]);
+const poolLoading = ref(false);
+const poolSaving = ref(false);
+const poolProbing = ref(false);
+
+const poolSnapshot = computed<any>(() => status.value?.cookiePool ?? null);
+const poolStatusMap = computed(() => {
+  const map = new Map<string, any>();
+  for (const account of poolSnapshot.value?.accounts ?? []) {
+    map.set(account.id, account);
+  }
+  return map;
+});
+const enabledPoolCount = computed(
+  () => poolAccounts.value.filter((row) => row.enabled).length,
+);
+const poolSummaryText = computed(() => {
+  const summary = poolSnapshot.value?.summary;
+  if (!summary) return "尚未加载";
+  return `启用 ${summary.enabled}/${summary.total} · 冷却 ${summary.cooling} · 已分配 ${summary.assignedRooms} 个直播间`;
+});
+const probeStatusText = computed(() => {
+  const probe = poolSnapshot.value?.probe;
+  if (!probe) return "定时测活：状态未知";
+  if (!probe.enabled) {
+    return "定时测活：未开启（可选，设置环境变量 DOUYIN_COOKIE_PROBE_INTERVAL_MS=1800000 开启，最小 60000 毫秒；也可点击「立即测活」）";
+  }
+  const minutes = Math.max(1, Math.round((probe.intervalMs ?? 0) / 60000));
+  const lastRun = probe.lastRunAt ? new Date(probe.lastRunAt).toLocaleString() : "尚未运行";
+  const last = probe.lastResult;
+  const lastText = last
+    ? `，上次成功 ${last.ok} / 失败 ${last.failed} / 无法判定 ${last.inconclusive}`
+    : "";
+  return `定时测活：已开启，每 ${minutes} 分钟；上次 ${lastRun}${lastText}`;
+});
+
+const rowStatus = (row: PoolRow): any => {
+  if (!row.id || !row.savedCookie || row.cookie.trim() !== row.savedCookie) return null;
+  return poolStatusMap.value.get(row.id) ?? null;
+};
+
+const statusTagType = (info: any): "success" | "warning" | "error" | "default" => {
+  if (!info) return "default";
+  if (info.status === "cooling") return "error";
+  if (info.status === "degraded") return "warning";
+  return "success";
+};
+
+const formatTime = (ts?: number): string => {
+  if (!ts) return "-";
+  return new Date(ts).toLocaleString();
+};
+
+const statusTagTitle = (info: any): string => {
+  if (!info) return "";
+  const parts: string[] = [];
+  if (info.cooldownUntil) parts.push(`冷却至 ${formatTime(info.cooldownUntil)}`);
+  if (info.lastFailureAt) parts.push(`最近失败 ${formatTime(info.lastFailureAt)}`);
+  if (info.lastProbeError) parts.push(`最近测活错误：${info.lastProbeError}`);
+  return parts.join("；") || "账号状态正常";
+};
+
+const assignedRoomsTitle = (info: any): string => {
+  const rooms: string[] = info?.assignedRooms ?? [];
+  return rooms.length ? `已分配直播间：${rooms.join("、")}` : "尚未分配直播间";
+};
+
+const probeShortText = (info: any): string => {
+  if (!info?.lastProbeAt) return "未测活";
+  const result =
+    info.lastProbeOk === true ? "成功" : info.lastProbeOk === false ? "失败" : "无法判定";
+  return `${result}（${formatTime(info.lastProbeAt)}）`;
+};
+
+const formatCooldown = (ms: number): string => {
+  const totalSeconds = Math.max(0, Math.ceil((ms ?? 0) / 1000));
+  if (totalSeconds >= 60) {
+    return `${Math.floor(totalSeconds / 60)}分${totalSeconds % 60}秒`;
+  }
+  return `${totalSeconds}秒`;
+};
+
+const statusTagText = (info: any): string => {
+  if (!info) return "";
+  if (info.status === "cooling") return `冷却中 剩余 ${formatCooldown(info.cooldownRemainMs)}`;
+  if (info.status === "degraded") return `曾失败（连续 ${info.failures} 次）`;
+  if (info.assignedRoomCount > 0) return `正常使用中（${info.assignedRoomCount} 个房间）`;
+  return "正常（空闲）";
+};
+
+const shortPoolError = (message?: string): string => {
+  if (!message) return "";
+  const text = message.replace(/\s+/g, " ").trim();
+  return text.length > 40 ? `${text.slice(0, 40)}…` : text;
+};
+
+const applyPoolResponse = (res: DouyinCookiePoolResponse) => {
+  poolAccounts.value = (res.accounts ?? []).map((account) => ({
+    _key: `saved-${account.id}-${++poolKeySeed}`,
+    id: account.id,
+    savedCookie: account.cookie,
+    name: account.name ?? "",
+    cookie: account.cookie,
+    enabled: account.enabled !== false,
+  }));
+  if (res.status && status.value) {
+    status.value = { ...status.value, cookiePool: res.status };
+  }
+};
+
+const loadPool = async () => {
+  poolLoading.value = true;
+  try {
+    const res = await douyinApi.getCookiePool();
+    applyPoolResponse(res);
+  } catch (error) {
+    const message = error instanceof Error ? error.message : String(error);
+    notice.error({ title: `加载账号池失败：${message}`, duration: 3000 });
+  } finally {
+    poolLoading.value = false;
+  }
+};
+
+const addPoolAccount = () => {
+  poolAccounts.value.push({
+    _key: `new-${++poolKeySeed}`,
+    name: `账号${poolAccounts.value.length + 1}`,
+    cookie: "",
+    enabled: true,
+  });
+};
+
+const removePoolAccount = (index: number) => {
+  poolAccounts.value.splice(index, 1);
+};
+
+const savePool = async () => {
+  const validRows = poolAccounts.value.filter((row) => row.cookie.trim().length > 0);
+  if (poolAccounts.value.length > 0 && validRows.length === 0) {
+    notice.warning({ title: "Cookie 不能为空，请填写或删除空行", duration: 2500 });
+    return;
+  }
+  const skipped = poolAccounts.value.length - validRows.length;
+  poolSaving.value = true;
+  try {
+    const res = await douyinApi.saveCookiePool(
+      validRows.map((row) => ({
+        name: row.name.trim(),
+        cookie: row.cookie.trim(),
+        enabled: row.enabled,
+      })),
+    );
+    applyPoolResponse(res);
+    if (skipped > 0) {
+      notice.info({ title: `已忽略 ${skipped} 个空 Cookie 行`, duration: 2500 });
+    }
+    notice.success({ title: `已保存 ${res.accounts.length} 个抖音账号`, duration: 2000 });
+    await refresh();
+  } catch (error) {
+    const message = error instanceof Error ? error.message : String(error);
+    notice.error({ title: message, duration: 3000 });
+  } finally {
+    poolSaving.value = false;
+  }
+};
+
+const resetPoolCooldown = async () => {
+  const [ok] = await confirm.warning({
+    title: "确认重置账号池状态？",
+    content:
+      "将清空所有账号的冷却、失败计数、测活结果与直播间分配游标，下一次检查会重新按直播间号哈希分配账号。",
+  });
+  if (!ok) return;
+  try {
+    const res = await douyinApi.resetCookiePool();
+    if (status.value) status.value = { ...status.value, cookiePool: res.status };
+    notice.success({ title: "已重置账号池冷却与分配", duration: 2000 });
+    await refresh();
+  } catch (error) {
+    const message = error instanceof Error ? error.message : String(error);
+    notice.error({ title: message, duration: 3000 });
+  }
+};
+
+const probePool = async () => {
+  poolProbing.value = true;
+  try {
+    const res = await douyinApi.probeCookiePool();
+    if (res.status && status.value) {
+      status.value = { ...status.value, cookiePool: res.status };
+    }
+    const result = res.result;
+    if (result.skipped) {
+      notice.info({ title: result.reason || "测活正在进行中", duration: 2500 });
+    } else if (result.checked === 0) {
+      notice.info({ title: "没有启用中的账号可测活", duration: 2500 });
+    } else {
+      const title = `测活完成：成功 ${result.ok}，失败 ${result.failed}，无法判定 ${result.inconclusive}`;
+      if (result.failed > 0) notice.warning({ title, duration: 3500 });
+      else notice.success({ title, duration: 2500 });
+    }
+    await refresh();
+  } catch (error) {
+    const message = error instanceof Error ? error.message : String(error);
+    notice.error({ title: message, duration: 3000 });
+  } finally {
+    poolProbing.value = false;
+  }
+};
+
 onMounted(() => {
   void refresh();
+  void loadPool();
   timer = setInterval(() => {
     if (autoRefresh.value) void refresh();
   }, 5000);
@@ -492,5 +893,46 @@ onUnmounted(() => {
   white-space: pre-wrap;
   word-break: break-all;
   font-size: 12px;
+}
+.pool-row {
+  border: 1px solid var(--border-color, #efeff5);
+  border-radius: 6px;
+  padding: 8px 10px;
+  margin-bottom: 8px;
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+.pool-row-head {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex-wrap: wrap;
+}
+.pool-row-index {
+  font-size: 12px;
+  color: var(--text-3, #999);
+}
+.pool-row-status {
+  flex: 1;
+  min-width: 180px;
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  flex-wrap: wrap;
+}
+.pool-footer {
+  margin-top: 8px;
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  flex-wrap: wrap;
+}
+.profile-lines {
+  display: flex;
+  flex-direction: column;
+  gap: 3px;
+  line-height: 1.6;
+  word-break: break-all;
 }
 </style>

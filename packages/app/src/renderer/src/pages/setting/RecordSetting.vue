@@ -597,15 +597,12 @@
             <template #label>
               <Tip
                 text="Cookie 池"
-                tip="可选，每行一条抖音 Cookie。填写后优先按房间从池中轮选，遇到风控/失效自动冷却并切换下一条；留空则使用上方单 Cookie。"
+                tip="多账号 Cookie 池已合并到「工具 → 抖音加固风控 → 抖音账号池」中管理：支持备注名、单独启用/停用、失效冷却状态、测活与分配统计。此处只保留上方单 Cookie 作为兜底。"
               ></Tip>
             </template>
-            <n-input
-              v-model:value="config.recorder.douyin.cookiePool"
-              type="textarea"
-              :autosize="{ minRows: 2, maxRows: 6 }"
-              placeholder="每行一条 Cookie，可包含 # 注释"
-            />
+            <span style="color: #999; font-size: 13px">
+              已合并至「工具 → 抖音加固风控 → 抖音账号池」可视化管理（备注、启停、冷却状态、测活、直播间分配）
+            </span>
           </n-form-item>
           <n-form-item>
             <template #label>

@@ -9,7 +9,11 @@ import {
   refillTtwidPoolInBackground,
   getTtwidPoolStatus,
 } from "./ttwidPool.js";
-import { DOUYIN_UA, DOUYIN_CLIENT_HINTS, DOUYIN_DOCUMENT_HEADERS } from "./douyin_headers.js";
+import {
+  DOUYIN_UA,
+  DOUYIN_DOCUMENT_HEADERS,
+  getDouyinWebProfile,
+} from "./douyin_headers.js";
 import { getUifidFromCookie, isRiskControlError } from "./riskControl.js";
 import {
   acquireRequestSlot,
@@ -18,11 +22,8 @@ import {
   reportNodeRisk,
 } from "./nodeGuard.js";
 import { attachSecSdkSignature } from "./secsdk.js";
-import {
-  QUALITY_LIST as qualityList,
-  parseRoomInfoFromHtml,
-  parseUserPageRoomInfo,
-} from "./htmlParser.js";
+import { QUALITY_LIST as qualityList, parseUserPageRoomInfo } from "./htmlParser.js";
+import { getRoomInfoBySsr } from "./ssrRoom.js";
 import type { APIType, RoomInfo, RealAPIType } from "./types.js";
 
 // 【#6 TLS 观察哨+预案】
@@ -359,55 +360,6 @@ async function getRoomInfoByUserWeb(
   }
 }
 
-/**
- * 通过解析直播html页面来获取房间数据
- * @param webRoomId
- * @param opts
- */
-async function getRoomInfoByHtml(
-  webRoomId: string,
-  opts: {
-    auth?: string;
-    proxy?: string;
-  } = {},
-): Promise<RoomInfo> {
-  const url = `https://live.douyin.com/${webRoomId}`;
-  const ua = DOUYIN_UA;
-  const nonce = generateNonce();
-
-  let cookies: string | undefined = undefined;
-  if (opts.auth) {
-    cookies = opts.auth;
-  } else {
-    const timestamp = Math.floor(Date.now() / 1000);
-    const signed = get__ac_signature(timestamp, url, nonce, ua);
-    cookies = `__ac_nonce=${nonce}; __ac_signature=${signed}; __ac_referer=__ac_blank`;
-  }
-
-  const res = await requester.get(
-    url,
-    withProxy(
-      {
-        headers: {
-          "User-Agent": ua,
-          // 从首页进入房间页：带首页 Referer、sec-fetch-site 为 same-origin
-          Referer: "https://live.douyin.com/",
-          "sec-fetch-site": "same-origin",
-          ...DOUYIN_DOCUMENT_HEADERS,
-          cookie: cookies,
-        },
-      },
-      opts.proxy,
-    ),
-  );
-  try {
-    return parseRoomInfoFromHtml(res.data);
-  } catch (e) {
-    console.error("Failed to parse live HTML:", e);
-    throw e;
-  }
-}
-
 async function getRoomInfoByWeb(
   webRoomId: string,
   opts: {
@@ -424,26 +376,37 @@ async function getRoomInfoByWeb(
     cookies = await getCookie(opts.proxy);
   }
 
+  const profile = getDouyinWebProfile();
+  const msToken = cookies?.match(/(?:^|;\s*)msToken=([^;]+)/i)?.[1];
+  const verifyFp = cookies?.match(/(?:^|;\s*)(?:s_v_web_id|verifyFp)=([^;]+)/i)?.[1];
+
+  // 参数与 profile 同源：browser_* 对应 UA/Client Hints，version_* / webcast_sdk_version
+  // 对应 Web 客户端版本（2026-11 抓包基线），避免参数版本与当前 Web 端漂移。
   const params: Record<any, any> = {
     aid: 6383,
     live_id: 1,
     device_platform: "web",
-    language: "zh-CN",
+    language: profile.language,
     enter_from: "web_live",
     cookie_enabled: "true",
-    screen_width: 1920,
-    screen_height: 1080,
-    browser_language: "zh-CN",
-    // 与 UA（Windows / Chrome 130）严格一致：此前 MacIntel + 108 与 UA 自相矛盾
-    browser_platform: "Win32",
-    browser_name: "Chrome",
-    browser_version: "130.0.0.0",
+    screen_width: profile.screenWidth,
+    screen_height: profile.screenHeight,
+    browser_language: profile.language,
+    browser_platform: profile.browserPlatform,
+    browser_name: profile.browserName,
+    browser_version: profile.browserVersion,
+    version_code: profile.versionCode,
+    version_name: profile.versionName,
+    update_version_code: profile.updateVersionCode,
+    webcast_sdk_version: profile.webcastSdkVersion,
     web_rid: webRoomId,
     "Room-Enter-User-Login-Ab": 0,
     is_need_double_stream: "false",
+    ...(msToken ? { msToken } : {}),
+    ...(verifyFp ? { verifyFp } : {}),
   };
 
-  const abogus = new ABogus();
+  const abogus = new ABogus(undefined, profile.ua);
   const [query, _, ua] = abogus.generateAbogus(new URLSearchParams(params).toString(), "");
 
   let res;
@@ -461,7 +424,7 @@ async function getRoomInfoByWeb(
             "sec-fetch-dest": "empty",
             "sec-fetch-mode": "cors",
             "sec-fetch-site": "same-origin",
-            ...DOUYIN_CLIENT_HINTS,
+            ...profile.clientHints,
           },
         },
         opts.proxy,
@@ -660,7 +623,7 @@ export async function getRoomInfo(
     }
   }
   if (api === "webHTML") {
-    data = await getRoomInfoByHtml(webRoomId, opts);
+    data = await getRoomInfoBySsr(webRoomId, opts);
   } else if (api === "mobile") {
     data = await getRoomInfoByMobile(opts.uid as string, opts);
   } else if (api === "userHTML") {
@@ -823,8 +786,7 @@ async function getNonce(url: string, proxy?: string) {
  */
 export async function parseUser(url: string) {
   const timestamp = Math.floor(Date.now() / 1000);
-  const ua =
-    "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/133.0.0.0 Safari/537.36 Edg/133.0.0.0";
+  const ua = DOUYIN_UA;
   const nonce = (await getNonce(url)) ?? generateNonce();
   const signed = get__ac_signature(timestamp, url, nonce, ua);
 

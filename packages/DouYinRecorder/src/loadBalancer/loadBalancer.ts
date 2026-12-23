@@ -1,6 +1,6 @@
 import type { APIType, APIEndpoint, APIEndpointStatus, LoadBalancerConfig } from "../types.js";
 import { getRoomInfo } from "../douyin_api.js";
-import { isRiskControlError } from "../riskControl.js";
+import { classifyRiskDecision, isRiskControlError } from "../riskControl.js";
 import {
   getNodeCooldownRemainingMs,
   isNodeCooledDown,
@@ -140,21 +140,45 @@ export class APILoadBalancer {
     const now = Date.now();
     status.lastFailureTime = now;
 
-    // 【#3 冷却退避】风控响应不等 3 次阈值，立即进入指数退避冷却；
+    // 风控响应按解耦后的动作处理：仅带端点冷却动作的错误才让该端点退避。
     // 同一冷却窗口内的并发失败不重复升级、不延长冷却。
-    if (isRiskControlError(error)) {
+    const decision = classifyRiskDecision(error);
+    if (decision) {
+      const shouldCoolEndpoint =
+        decision.actions.includes("cool_endpoint") ||
+        decision.actions.includes("cool_endpoint_short");
+      if (!shouldCoolEndpoint) return;
+
       if (status.riskCooldownUntil && now < status.riskCooldownUntil) {
         return;
       }
-      status.riskFailLevel = Math.min((status.riskFailLevel ?? 0) + 1, RISK_COOLDOWN_LADDER.length);
-      const delay = RISK_COOLDOWN_LADDER[Math.min(status.riskFailLevel - 1, RISK_COOLDOWN_LADDER.length - 1)];
-      status.riskCooldownUntil = now + delay;
-      status.failureCount = 0;
-      status.isBlocked = false;
-      status.nextRetryTime = 0;
-      console.warn(
-        `[DouYin][冷却退避] API ${apiType} 检测到风控响应，进入冷却 ${Math.round(delay / 1000)}s（第 ${status.riskFailLevel} 级）：${summarizeError(error)}`,
-      );
+
+      if (decision.actions.includes("cool_endpoint")) {
+        status.riskFailLevel = Math.min((status.riskFailLevel ?? 0) + 1, RISK_COOLDOWN_LADDER.length);
+        const delay =
+          RISK_COOLDOWN_LADDER[
+            Math.min(status.riskFailLevel - 1, RISK_COOLDOWN_LADDER.length - 1)
+          ];
+        status.riskCooldownUntil = now + delay;
+        status.failureCount = 0;
+        status.isBlocked = false;
+        status.nextRetryTime = 0;
+        console.warn(
+          `[DouYin][端点冷却] API ${apiType} 命中风控(${decision.type}/${decision.scope})，` +
+            `冷却 ${Math.round(delay / 1000)}s（第 ${status.riskFailLevel} 级）：${summarizeError(error)}`,
+        );
+      } else {
+        // 短冷却（60s）：用于账号/签名/空响应等不应升级为整端点长期封禁的问题
+        const delay = 60e3;
+        status.riskCooldownUntil = now + delay;
+        status.failureCount = 0;
+        status.isBlocked = false;
+        status.nextRetryTime = 0;
+        console.warn(
+          `[DouYin][端点短冷却] API ${apiType} 命中 ${decision.type}/${decision.scope}，` +
+            `冷却 ${Math.round(delay / 1000)}s：${summarizeError(error)}`,
+        );
+      }
       return;
     }
 
