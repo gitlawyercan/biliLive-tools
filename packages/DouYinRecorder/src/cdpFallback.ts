@@ -12,7 +12,7 @@ import { spawn, type ChildProcess } from "node:child_process";
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
-import { DOUYIN_UA } from "./douyin_headers.js";
+import { getDouyinWebProfile } from "./douyin_headers.js";
 import { parseRoomInfoFromHtml } from "./htmlParser.js";
 import type { RoomInfo } from "./types.js";
 
@@ -84,6 +84,7 @@ export async function fetchHtmlViaCdp(url: string, timeoutMs = 25_000): Promise<
     throw new Error("CDP 兜底不可用：当前 Node 版本缺少全局 WebSocket");
   }
 
+  const profile = getDouyinWebProfile();
   const userDataDir = fs.mkdtempSync(path.join(os.tmpdir(), "douyin-cdp-"));
   const deadline = Date.now() + Math.max(1000, timeoutMs);
   const args = [
@@ -98,9 +99,9 @@ export async function fetchHtmlViaCdp(url: string, timeoutMs = 25_000): Promise<
     "--disable-sync",
     "--metrics-recording-only",
     "--mute-audio",
-    "--window-size=1920,1080",
-    "--lang=zh-CN",
-    `--user-agent=${DOUYIN_UA}`,
+    `--window-size=${profile.screenWidth},${profile.screenHeight}`,
+    `--lang=${profile.language}`,
+    `--user-agent=${profile.ua}`,
     "about:blank",
   ];
   if (process.platform === "linux") args.push("--no-sandbox");
@@ -196,16 +197,43 @@ export async function fetchHtmlViaCdp(url: string, timeoutMs = 25_000): Promise<
 
     await send("Page.enable", {}, sessionId);
     await send("Network.enable", {}, sessionId).catch(() => undefined);
+    const brands = [...profile.clientHints["sec-ch-ua"].matchAll(/"([^"]+)";v="([^"]+)"/g)].map(
+      (match) => ({ brand: match[1], version: match[2] }),
+    );
     await send(
       "Network.setUserAgentOverride",
-      { userAgent: DOUYIN_UA, acceptLanguage: "zh-CN,zh;q=0.9", platform: "Win32" },
+      {
+        userAgent: profile.ua,
+        acceptLanguage: `${profile.language},zh;q=0.9`,
+        platform: profile.browserPlatform,
+        userAgentMetadata: {
+          brands,
+          fullVersionList: brands.map((item) => ({
+            brand: item.brand,
+            version: profile.browserVersion,
+          })),
+          platform: "Windows",
+          platformVersion: "10.0.0",
+          architecture: "x86",
+          model: "",
+          mobile: false,
+        },
+      },
       sessionId,
     ).catch(() => undefined);
     await send(
       "Emulation.setDeviceMetricsOverride",
-      { width: 1920, height: 1080, deviceScaleFactor: 1, mobile: false },
+      {
+        width: profile.screenWidth,
+        height: profile.screenHeight,
+        deviceScaleFactor: 1,
+        mobile: false,
+      },
       sessionId,
     ).catch(() => undefined);
+    await send("Emulation.setTimezoneOverride", { timezoneId: profile.timezone }, sessionId).catch(
+      () => undefined,
+    );
 
     const loadWaitMs = Math.min(12_000, Math.max(1000, deadline - Date.now()));
     const loaded = new Promise<void>((resolve) => {

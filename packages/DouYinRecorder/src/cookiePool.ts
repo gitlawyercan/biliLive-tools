@@ -20,7 +20,7 @@
 
 import crypto from "node:crypto";
 import { isRiskControlError } from "./riskControl.js";
-import { DOUYIN_UA } from "./douyin_headers.js";
+import { DOUYIN_UA, DOUYIN_CLIENT_HINTS } from "./douyin_headers.js";
 
 export interface CookiePoolRecorder {
   id: string;
@@ -577,8 +577,10 @@ async function probeSingleCookie(cookie: string, url: string): Promise<ProbeResu
         Cookie: cookie,
         "User-Agent": DOUYIN_UA,
         Accept: "application/json, text/plain, */*",
+        "Accept-Language": "zh-CN,zh;q=0.9",
         Referer: `${origin}/`,
         Origin: origin,
+        ...DOUYIN_CLIENT_HINTS,
       },
     });
     const text = await res.text();

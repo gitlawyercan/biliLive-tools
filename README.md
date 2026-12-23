@@ -36,6 +36,15 @@
 
 # DIY 更新日志
 
+## 4.3.4-fix3（2026-12-23）Web 指纹风控进一步加固（对齐真实抓包与种子画像）
+
+- **种子驱动的稳定画像**：借鉴 CloakBrowser Manager 的 `fingerprint_seed` 思路，新增 `DOUYIN_WEB_SEED`（10000–99999，默认 `62026`）确定性生成整套 Web 参数：Chrome 158 UA、`sec-ch-ua`（对齐真实顺序/品牌）、屏幕分辨率、CPU 核心数、设备内存、网络 downlink/RTT、时区与 Blink 版本；同一 profile 跨启动、跨请求保持稳定，不再每次请求随机变化。
+- **`a_bogus` 窗口指纹稳定化**：由种子 + 屏幕分辨率确定性推导 `inner/outer/screen` 尺寸并写入 `a_bogus`，不再每次请求随机（原实现与 query 的 `screen_width/height` 不一致）。
+- **对齐真实 live.douyin.com 抓包**：`/webcast/room/web/enter/` 增加 `app_name=douyin_web`、`os_name`、`os_version`、空 `enter_source/insert_task_id/live_reason` 等真实字段；移除直播页实际不发送的 `version_code/version_name/update_version_code/webcast_sdk_version` 与 `Room-Enter-User-Login-Ab`；保留 Cookie 存在时的 `msToken`/`verifyFp`。
+- **指纹一致性自检**：环境变量手工覆盖造成 UA、`browser_version`、`sec-ch-ua`、平台相互矛盾时，在监控页展示告警。
+- **CDP 兜底与账号池测活统一 profile**：CDP 兜底的窗口尺寸、语言、UA、时区、`userAgentMetadata` 全部使用当前指纹 profile；Cookie 池测活请求补齐 `sec-ch-ua*` 与 `Accept-Language`。
+- **监控页**：展示指纹种子及来源、硬件/时区、系统内核与自检告警。
+
 ## 4.3.4-fix2（2026-12-23）修复账号池测活接口
 
 - 测活默认接口改为 `https://live.douyin.com/webcast/user/me/?aid=6383`（原 `passport/web/account/info/` 返回“该应用无权限”，会误报“没有 user_id”）。

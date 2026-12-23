@@ -219,6 +219,10 @@
               （{{ webProfile.browserPlatform ?? "-" }}）
             </div>
             <div>
+              指纹种子：{{ webProfile.fingerprintSeed ?? "-" }}
+              （{{ webProfile.seedSource === "env" ? "DOUYIN_WEB_SEED" : "默认" }}）
+            </div>
+            <div>
               客户端：version_name {{ webProfile.versionName ?? "-" }} · version_code
               {{ webProfile.versionCode ?? "-" }} · update_version_code
               {{ webProfile.updateVersionCode ?? "-" }}
@@ -226,6 +230,15 @@
             <div>webcast_sdk_version：{{ webProfile.webcastSdkVersion ?? "-" }}</div>
             <div>
               语言 / 分辨率：{{ webProfile.language ?? "-" }} · {{ webProfile.screen ?? "-" }}
+            </div>
+            <div v-if="webProfile.hardware">硬件 / 时区：{{ webProfile.hardware }}</div>
+            <div v-if="webProfile.os">系统 / 内核：{{ webProfile.os }}</div>
+            <div
+              v-if="webProfile.coherenceWarnings?.length"
+              style="color: #d03050"
+              :title="webProfile.coherenceWarnings.join('；')"
+            >
+              指纹自检：{{ webProfile.coherenceWarnings.join("；") }}
             </div>
             <div v-if="webProfile.envKeys?.length" :title="webProfile.envKeys.join(', ')">
               支持环境变量覆盖：{{ webProfile.envKeys.join("、") }}

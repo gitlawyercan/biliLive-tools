@@ -380,10 +380,12 @@ async function getRoomInfoByWeb(
   const msToken = cookies?.match(/(?:^|;\s*)msToken=([^;]+)/i)?.[1];
   const verifyFp = cookies?.match(/(?:^|;\s*)(?:s_v_web_id|verifyFp)=([^;]+)/i)?.[1];
 
-  // 参数与 profile 同源：browser_* 对应 UA/Client Hints，version_* / webcast_sdk_version
-  // 对应 Web 客户端版本（2026-11 抓包基线），避免参数版本与当前 Web 端漂移。
+  // 参数集合对齐 2026-12-23 真实 live.douyin.com 页面抓包：
+  // app_name/os_name/os_version 必须有；直播页 enter 请求不携带 version_code 等字段，
+  // 多余参数会形成与真实页面的参数集差异，因此这里不再发送。
   const params: Record<any, any> = {
     aid: 6383,
+    app_name: "douyin_web",
     live_id: 1,
     device_platform: "web",
     language: profile.language,
@@ -395,18 +397,18 @@ async function getRoomInfoByWeb(
     browser_platform: profile.browserPlatform,
     browser_name: profile.browserName,
     browser_version: profile.browserVersion,
-    version_code: profile.versionCode,
-    version_name: profile.versionName,
-    update_version_code: profile.updateVersionCode,
-    webcast_sdk_version: profile.webcastSdkVersion,
+    os_name: profile.osName,
+    os_version: profile.osVersion,
     web_rid: webRoomId,
-    "Room-Enter-User-Login-Ab": 0,
     is_need_double_stream: "false",
+    enter_source: "",
+    insert_task_id: "",
+    live_reason: "",
     ...(msToken ? { msToken } : {}),
     ...(verifyFp ? { verifyFp } : {}),
   };
 
-  const abogus = new ABogus(undefined, profile.ua);
+  const abogus = new ABogus(profile.abogusFp, profile.ua);
   const [query, _, ua] = abogus.generateAbogus(new URLSearchParams(params).toString(), "");
 
   let res;
@@ -421,6 +423,7 @@ async function getRoomInfoByWeb(
             // 页面内 XHR 请求的真实浏览器头部（a_bogus 只签 query + UA，补头不影响签名）
             Referer: `https://live.douyin.com/${webRoomId}`,
             Accept: "application/json, text/plain, */*",
+            "Accept-Language": `${profile.language},zh;q=0.9`,
             "sec-fetch-dest": "empty",
             "sec-fetch-mode": "cors",
             "sec-fetch-site": "same-origin",
