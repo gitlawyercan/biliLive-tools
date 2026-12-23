@@ -6,7 +6,10 @@ import { Readable } from "node:stream";
 import { pipeline } from "node:stream/promises";
 import { fileURLToPath } from "node:url";
 
-const MODEL_URL = "https://huggingface.co/mydubber-org/yamnet-onnx/resolve/fc1697c/yamnet.onnx";
+const MODEL_URLS = [
+  "https://huggingface.co/mydubber-org/yamnet-onnx/resolve/fc1697c/yamnet.onnx",
+  "https://hf-mirror.com/mydubber-org/yamnet-onnx/resolve/fc1697c/yamnet.onnx",
+];
 const MODEL_SHA256 = "844ee869ca5426d12c6aa1876280c40099487bda74827da1ccbeeaffbe7143dd";
 const modelPath = fileURLToPath(
   new URL("../packages/app/resources/models/yamnet.onnx", import.meta.url),
@@ -29,22 +32,26 @@ export async function installModel(target = modelPath) {
   }
   await mkdir(path.dirname(target), { recursive: true });
   for (let attempt = 1; attempt <= 3; attempt++) {
-    const partial = `${target}.${randomUUID()}.part`;
-    try {
-      console.log(`下载 YAMNet 模型 (${attempt}/3)`);
-      const response = await fetch(MODEL_URL, { signal: AbortSignal.timeout(180_000) });
-      if (!response.ok || !response.body) throw new Error(`HTTP ${response.status}`);
-      await pipeline(Readable.fromWeb(response.body), createWriteStream(partial));
-      await verifyModel(partial);
-      await rename(partial, target);
-      console.log(`YAMNet 模型下载并校验完成：${target}`);
-      return;
-    } catch (error) {
-      if (attempt === 3) throw error;
-      console.warn(`YAMNet 模型下载失败，重试：${error.message}`);
-    } finally {
-      await rm(partial, { force: true });
+    let lastError;
+    for (const modelUrl of MODEL_URLS) {
+      const partial = `${target}.${randomUUID()}.part`;
+      try {
+        console.log(`下载 YAMNet 模型 (${attempt}/3)：${modelUrl}`);
+        const response = await fetch(modelUrl, { signal: AbortSignal.timeout(180_000) });
+        if (!response.ok || !response.body) throw new Error(`HTTP ${response.status}`);
+        await pipeline(Readable.fromWeb(response.body), createWriteStream(partial));
+        await verifyModel(partial);
+        await rename(partial, target);
+        console.log(`YAMNet 模型下载并校验完成：${target}`);
+        return;
+      } catch (error) {
+        lastError = error;
+        console.warn(`YAMNet 模型下载失败（${modelUrl}）：${error.message}`);
+      } finally {
+        await rm(partial, { force: true });
+      }
     }
+    if (attempt === 3) throw lastError;
   }
 }
 
