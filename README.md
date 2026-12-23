@@ -36,6 +36,11 @@
 
 # DIY 更新日志
 
+## 4.3.4-fix2（2026-12-23）修复账号池测活接口
+
+- 测活默认接口改为 `https://live.douyin.com/webcast/user/me/?aid=6383`（原 `passport/web/account/info/` 返回“该应用无权限”，会误报“没有 user_id”）。
+- 测活解析兼容 `data.id` / `data.user_id` / `user.uid` 等返回结构，并正确识别 `status_code=20003`（Cookie 失效/未登录）、`data.error_code` 错误；请求头 Origin/Referer 按目标域名自动匹配。
+
 ## 4.3.4-fix1（2026-12-23）抖音账号池、风控解耦、SSR 独立限频与 Web 参数对齐
 
 - **多账号 Cookie 池增强**：新增「抖音加固风控 → 抖音账号池」可视化管理（备注名、Cookie、单独启用/停用、保存、重置冷却、立即测活）；按直播间号哈希均匀分配账号并固定房间绑定；账号级全局冷却（5→15→60 分钟）；新增 `/douyin/cookie-pool`（GET/POST）、`/cookie-pool/reset`、`/cookie-pool/probe`；可选定时测活（`DOUYIN_COOKIE_PROBE_INTERVAL_MS`）。

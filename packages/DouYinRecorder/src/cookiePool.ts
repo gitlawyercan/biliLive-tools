@@ -78,7 +78,7 @@ const COOLDOWN_LADDER_MS = [5 * 60e3, 15 * 60e3, 60 * 60e3];
 const DISABLED_PREFIX = "[disabled]";
 /** 注册的录制器超过该时长未活跃则不再计入状态，避免已删除房间残留 */
 const REGISTRY_TTL_MS = 30 * 60e3;
-const DEFAULT_PROBE_URL = "https://www.douyin.com/passport/web/account/info/?aid=6383";
+const DEFAULT_PROBE_URL = "https://live.douyin.com/webcast/user/me/?aid=6383";
 const PROBE_TIMEOUT_MS = 10_000;
 
 const healthMap = new Map<string, CookieHealth>();
@@ -563,6 +563,12 @@ async function probeSingleCookie(cookie: string, url: string): Promise<ProbeResu
   const controller = new AbortController();
   const timeout = setTimeout(() => controller.abort(), PROBE_TIMEOUT_MS);
   try {
+    let origin = "https://live.douyin.com";
+    try {
+      origin = new URL(url).origin;
+    } catch {
+      // 保留默认 origin
+    }
     const res = await fetch(url, {
       method: "GET",
       redirect: "follow",
@@ -571,8 +577,8 @@ async function probeSingleCookie(cookie: string, url: string): Promise<ProbeResu
         Cookie: cookie,
         "User-Agent": DOUYIN_UA,
         Accept: "application/json, text/plain, */*",
-        Referer: "https://www.douyin.com/",
-        Origin: "https://www.douyin.com",
+        Referer: `${origin}/`,
+        Origin: origin,
       },
     });
     const text = await res.text();
@@ -588,17 +594,45 @@ async function probeSingleCookie(cookie: string, url: string): Promise<ProbeResu
     } catch {
       return { ok: false, error: "测活响应不是 JSON（Cookie 可能已失效或被风控页拦截）" };
     }
-    const statusMsg = String(json?.status_msg ?? json?.message ?? "");
+    // passport 等接口错误结构：{ message, data: { error_code, description } }
+    if (json?.data?.error_code) {
+      return {
+        ok: false,
+        error: json.data.description || `error_code=${json.data.error_code}`,
+      };
+    }
+    const statusMsg = String(
+      json?.status_msg ?? json?.message ?? json?.data?.message ?? "",
+    );
     if (statusMsg && isRiskControlError(statusMsg)) {
       return { ok: false, error: `测活命中风控：${statusMsg.slice(0, 120)}` };
     }
     const statusCode = json?.status_code;
     if (typeof statusCode === "number" && statusCode !== 0) {
-      return { ok: false, error: statusMsg || `status_code=${statusCode}` };
+      if (statusCode === 20003) {
+        return {
+          ok: false,
+          error: "Cookie 已失效或未登录（status_code=20003）",
+        };
+      }
+      return {
+        ok: false,
+        error: statusMsg ? `status_code=${statusCode}（${statusMsg}）` : `status_code=${statusCode}`,
+      };
     }
-    const userId = json?.data?.user_id ?? json?.data?.uid ?? json?.user?.uid ?? json?.user_id;
+    // 兼容 /webcast/user/me（data.id）、profile/self（user.uid）等不同返回结构
+    const userId =
+      json?.data?.id ??
+      json?.data?.user_id ??
+      json?.data?.uid ??
+      json?.user?.uid ??
+      json?.user?.user_id ??
+      json?.user_id;
     if (!userId) {
-      return { ok: false, error: "测活响应中没有 user_id（Cookie 可能已失效/未登录）" };
+      return {
+        ok: false,
+        error: statusMsg || "测活响应中没有用户标识（Cookie 可能已失效/未登录）",
+      };
     }
     return { ok: true };
   } catch (error) {
