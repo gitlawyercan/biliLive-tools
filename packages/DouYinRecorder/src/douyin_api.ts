@@ -168,7 +168,9 @@ function parseProxyConfig(proxy?: string): any {
 }
 
 /** 为单次请求附加按房间代理配置（proxy: false 的实例上按请求覆盖） */
-function withProxy(config: any = {}, proxy?: string): any {
+export const douyinRequester = requester;
+
+export function withProxy(config: any = {}, proxy?: string): any {
   const proxyConfig = parseProxyConfig(proxy);
   if (!proxyConfig) return config;
   return { ...config, proxy: proxyConfig };

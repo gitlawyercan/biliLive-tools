@@ -7,6 +7,7 @@ import { provider as providerForDouYu } from "@bililive-tools/douyu-recorder";
 import { provider as providerForHuYa } from "@bililive-tools/huya-recorder";
 import { provider as providerForBiliBili } from "@bililive-tools/bilibili-recorder";
 import { provider as providerForDouYin } from "@bililive-tools/douyin-recorder";
+import { autoGrabRoomMembers } from "@bililive-tools/douyin-recorder/roomMembers.js";
 import { provider as providerForXHS } from "@bililive-tools/xhs-recorder";
 import { provider as providerForTikTok } from "@bililive-tools/tiktok-recorder";
 
@@ -454,6 +455,24 @@ export async function createRecorderManager(appConfig: AppConfig) {
     if (!recorder.extra) recorder.extra = {};
     const timestamp = Date.now();
     recorder.extra.lastRecordTime = timestamp;
+    // 抖音直播间开始录制时，自动抓取本场成员并更新数据目录 member.json
+    if (recorder.providerId === providerForDouYin.id) {
+      const actualRecorder = manager.getRecorder(recorder.id);
+      if (actualRecorder) {
+        void autoGrabRoomMembers(actualRecorder)
+          .then((result) => {
+            if (!result) return;
+            logger.info(
+              `抖音本场成员：${result.room}(${result.webRoomId}) live=${result.live} ` +
+                `成员=${result.members.length} 跳过=${result.skipped} file=${result.file}` +
+                (result.errors.length ? ` errors=${result.errors.join(" | ")}` : ""),
+            );
+          })
+          .catch((error) => {
+            logger.warn(`抖音本场成员自动抓取失败：${recorder.channelId}`, error);
+          });
+      }
+    }
     void sendRecorderExternalEvent("record_start", {
       ...getRecorderExternalBase(recorder),
       time: new Date(timestamp).toISOString(),

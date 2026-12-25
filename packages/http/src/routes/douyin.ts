@@ -11,11 +11,16 @@ import {
   getCookiePoolSnapshot,
   normalizeCookiePoolEntries,
   parseCookiePoolEntries,
+  peekActiveCookie,
   probeCookiePoolNow,
   resetAllCookiePoolRuntime,
   resetCookiePoolRuntime,
   serializeCookiePoolEntries,
 } from "@bililive-tools/douyin-recorder/cookiePool.js";
+import {
+  getMemberFilePath,
+  grabRoomMembers,
+} from "@bililive-tools/douyin-recorder/roomMembers.js";
 import type { CookiePoolEntry } from "@bililive-tools/douyin-recorder/cookiePool.js";
 
 const router = new Router({
@@ -116,6 +121,63 @@ router.post("/cookie-pool/probe", async (ctx) => {
       status: getCookiePoolSnapshot(poolText),
     },
   };
+});
+
+/**
+ * 手动抓取一次直播间「本场成员」并更新数据目录 member.json。
+ * 自动抓取由录制开始事件触发；此接口用于手动补抓/验证。
+ * body: { roomId: string, roomName?: string }
+ */
+router.post("/room-members/grab", async (ctx) => {
+  const body = (ctx.request.body ?? {}) as { roomId?: unknown; roomName?: unknown };
+  const roomId = String(body.roomId ?? "").trim();
+  if (!/^\d+$/.test(roomId)) {
+    ctx.status = 400;
+    ctx.body = { message: "roomId 需为数字直播间号" };
+    return;
+  }
+
+  let roomName = typeof body.roomName === "string" ? body.roomName.trim() : "";
+  if (!roomName) {
+    const recorders = appConfig.get("recorders");
+    const matched = Array.isArray(recorders)
+      ? recorders.find(
+          (item: any) =>
+            item?.providerId === "DouYin" && String(item?.channelId) === roomId,
+        )
+      : undefined;
+    roomName = matched?.remarks?.trim() || roomId;
+  }
+
+  const poolText = readCookiePoolText();
+  const singleCookie = appConfig.get("recorder.douyin.cookie");
+  const proxy = appConfig.get("recorder.douyin.proxy");
+  const cookie = peekActiveCookie({
+    id: `manual-${roomId}`,
+    channelId: roomId,
+    auth: typeof singleCookie === "string" ? singleCookie : "",
+    cookiePool: poolText,
+  });
+  if (!cookie) {
+    ctx.status = 400;
+    ctx.body = { message: "账号池没有可用的抖音 Cookie" };
+    return;
+  }
+
+  try {
+    const result = await grabRoomMembers({
+      roomWebId: roomId,
+      roomName,
+      cookie,
+      proxy: typeof proxy === "string" ? proxy : undefined,
+    });
+    ctx.body = { payload: { ...result, file: getMemberFilePath() } };
+  } catch (error) {
+    ctx.status = 500;
+    ctx.body = {
+      message: error instanceof Error ? error.message : String(error),
+    };
+  }
 });
 
 /**

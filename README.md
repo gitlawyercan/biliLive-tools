@@ -36,6 +36,17 @@
 
 # DIY 更新日志
 
+## 4.3.5-fix1（2026-12-25）抖音本场成员自动抓取（免浏览器）
+
+- **自动抓取**：抖音直播间开始录制（`RecordStart`）时，自动使用账号池选中的 Cookie 调用直播页本场成员接口（`query_push_member_by_room` + `query_group_member_infos`），无需启动浏览器或单独导出 `douyin_session.json`。
+- **成员整理**：按 `sec_uid` 合并去重，排除主播本人，缺失抖音号时调用 `profile/other` 解析（带 `uid` 前 15 位严格校验），解析失败或无抖音号的成员跳过并记录日志。
+- **落盘 `member.json`**：保存在数据目录（Docker `/app/data`，exe 与 `appConfig.json` 同目录），数组格式：
+  `{ "room": "直播间备注", "username": "成员用户名", "douyinId": "成员抖音号", "fetchedAt": "YYYY-MM-DD HH:mm:ss" }`
+  每次抓取原地更新同一 `room + douyinId` 的用户名与抓取时间，新成员追加，其它直播间记录保留；解析失败会备份为 `.broken-*.bak` 后重建。
+- **去重与限速**：同一场次（频道 + liveId）成功抓取后 30 分钟内不重复，失败 60 秒后可重试；多房间串行处理；接口间隔 350ms、资料解析间隔 300ms；所有请求复用统一请求器（节点限速、Cookie 池、SecSDK 签名与指纹头）。
+- **调试接口**：`POST /douyin/room-members/grab`，body `{ roomId, roomName? }`，手动补抓一次并返回结果与文件路径。
+- 可用环境变量 `DOUYIN_AUTO_GRAB_MEMBERS=0` 关闭自动抓取。
+
 ## 4.3.4-fix3（2026-12-23）Web 指纹风控进一步加固（对齐真实抓包与种子画像）
 
 - **种子驱动的稳定画像**：借鉴 CloakBrowser Manager 的 `fingerprint_seed` 思路，新增 `DOUYIN_WEB_SEED`（10000–99999，默认 `62026`）确定性生成整套 Web 参数：Chrome 158 UA、`sec-ch-ua`（对齐真实顺序/品牌）、屏幕分辨率、CPU 核心数、设备内存、网络 downlink/RTT、时区与 Blink 版本；同一 profile 跨启动、跨请求保持稳定，不再每次请求随机变化。
