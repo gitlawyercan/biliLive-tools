@@ -5,6 +5,15 @@ on:
     tags:
       - "*"
   workflow_dispatch:
+    inputs:
+      build_os:
+        description: "构建平台：all=全部，windows=仅 Windows exe"
+        required: false
+        default: "all"
+        type: choice
+        options:
+          - all
+          - windows
 
 jobs:
   release:
@@ -15,7 +24,7 @@ jobs:
 
     strategy:
       matrix:
-        os: [windows-2022, ubuntu-22.04, macos-15]
+        os: ${{ fromJSON(github.event_name == 'workflow_dispatch' && github.event.inputs.build_os == 'windows' && '["windows-2022"]' || '["windows-2022","ubuntu-22.04","macos-15"]') }}
 
     steps:
       - name: Check out Git repository
@@ -62,7 +71,36 @@ jobs:
             ${{ runner.os }}-electron-builder-cache-
 
       - name: Install binary deps
+        if: runner.os != 'Windows'
         run: pnpm run install:bin
+
+      - name: Prepare Windows binary deps from existing portable release
+        if: runner.os == 'Windows'
+        shell: pwsh
+        run: |
+          $ProgressPreference = 'SilentlyContinue'
+          $url = "https://github.com/gitlawyercan/biliLive-tools/releases/download/4.3.4-fix2/biliLive-tools-4.3.4-fix2-win-x64.zip"
+          $zip = Join-Path $env:RUNNER_TEMP "bin-deps.zip"
+          $dest = Join-Path $env:RUNNER_TEMP "bin-deps"
+          Write-Host "Downloading binary deps from fork portable release: $url"
+          curl.exe -L --fail --retry 3 -o $zip $url
+          if ($LASTEXITCODE -ne 0) { throw "download failed: $LASTEXITCODE" }
+          New-Item -ItemType Directory -Path $dest -Force | Out-Null
+          Expand-Archive -LiteralPath $zip -DestinationPath $dest -Force
+          $ffmpeg = Get-ChildItem -LiteralPath $dest -Recurse -Filter "ffmpeg.exe" | Select-Object -First 1
+          if (-not $ffmpeg) { throw "ffmpeg.exe not found in binary deps zip" }
+          $binDst = Join-Path (Get-Location) "packages\app\resources\bin"
+          New-Item -ItemType Directory -Path $binDst -Force | Out-Null
+          Copy-Item -Path (Join-Path $ffmpeg.DirectoryName "*") -Destination $binDst -Recurse -Force
+          $model = Get-ChildItem -LiteralPath $dest -Recurse -Filter "yamnet.onnx" | Select-Object -First 1
+          if ($model) {
+            $modelDst = Join-Path (Get-Location) "packages\app\resources\models"
+            New-Item -ItemType Directory -Path $modelDst -Force | Out-Null
+            Copy-Item -LiteralPath $model.FullName -Destination $modelDst -Force
+          }
+          Get-ChildItem -LiteralPath $binDst | Select-Object Name, Length
+          Remove-Item -LiteralPath $zip -Force -ErrorAction SilentlyContinue
+          Remove-Item -LiteralPath $dest -Recurse -Force -ErrorAction SilentlyContinue
 
       - name: Prepare and verify models
         run: pnpm run install:models
