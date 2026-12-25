@@ -1,11 +1,19 @@
 # ============================================
+# 复用本 fork 已有镜像中的 Linux 二进制依赖与字体
+# （上游 renmu123/biliLive-tools 于 2026-12-25 停止维护并清空 Release 资产）
+# ============================================
+FROM lawyercanying/bililive-tools:4.3.4-fix3 AS prev-deps
+
+# ============================================
 # 模型下载阶段（仅后端和全栈镜像使用）
 # ============================================
 # 模型文件与架构无关，固定在构建机原生架构下载，避免在 arm64 QEMU 下执行 curl/校验
 FROM --platform=$BUILDPLATFORM node:24.18 AS models
 WORKDIR /models
-RUN curl --fail --location --retry 3 --connect-timeout 30 --max-time 600 \
-    --output yamnet.onnx https://huggingface.co/mydubber-org/yamnet-onnx/resolve/fc1697c/yamnet.onnx && \
+RUN (curl --fail --location --retry 3 --connect-timeout 30 --max-time 600 \
+      --output yamnet.onnx https://huggingface.co/mydubber-org/yamnet-onnx/resolve/fc1697c/yamnet.onnx \
+    || curl --fail --location --retry 3 --connect-timeout 30 --max-time 600 \
+      --output yamnet.onnx https://hf-mirror.com/mydubber-org/yamnet-onnx/resolve/fc1697c/yamnet.onnx) && \
     echo "844ee869ca5426d12c6aa1876280c40099487bda74827da1ccbeeaffbe7143dd  yamnet.onnx" | sha256sum --check -
 
 # ============================================
@@ -59,39 +67,8 @@ RUN pnpm run --filter biliLive-tools build:webui
 FROM base AS backend-build
 RUN pnpm run --filter bililive-cli build && cd packages/CLI && node ./scripts/removeDev.js
 
-# 下载二进制依赖
-RUN pnpm run install:bin
-
-# 下载字体文件
-RUN curl -L -o /usr/local/share/fonts/NotoSansSC-Regular.ttf https://github.com/renmu123/biliLive-tools/releases/download/0.2.1/NotoSansSC-Regular.ttf && \
-    curl -L -o /usr/local/share/fonts/NotoEmoji-Regular.ttf https://github.com/renmu123/biliLive-tools/releases/download/0.2.1/NotoEmoji-Regular.ttf
-
-# 下载 https://github.com/qjfoidnh/BaiduPCS-Go 二进制文件
-RUN mkdir -p /app/baidu-temp && \
-    ARCH=$(uname -m) && \
-    if [ "$ARCH" = "x86_64" ]; then \
-        curl -L -o /app/baidu-temp/BaiduPCS-Go.zip https://github.com/qjfoidnh/BaiduPCS-Go/releases/download/v4.0.1/BaiduPCS-Go-v4.0.1-linux-amd64.zip; \
-    elif [ "$ARCH" = "aarch64" ]; then \
-        curl -L -o /app/baidu-temp/BaiduPCS-Go.zip https://github.com/qjfoidnh/BaiduPCS-Go/releases/download/v4.0.1/BaiduPCS-Go-v4.0.1-linux-arm64.zip; \
-    fi && \
-    apt-get update && apt-get install -y unzip && \
-    unzip /app/baidu-temp/BaiduPCS-Go.zip -d /app/baidu-temp && \
-    mv /app/baidu-temp/BaiduPCS-Go-*/BaiduPCS-Go /app/packages/app/resources/bin/BaiduPCS-Go && \
-    chmod +x /app/packages/app/resources/bin/BaiduPCS-Go && \
-    rm -rf /app/baidu-temp
-
-# 下载 https://github.com/tickstep/aliyunpan 二进制文件
-RUN mkdir -p /app/aliyun-temp && \
-    ARCH=$(uname -m) && \
-    if [ "$ARCH" = "x86_64" ]; then \
-        curl -L -o /app/aliyun-temp/aliyunpan.zip https://github.com/tickstep/aliyunpan/releases/download/v0.3.7/aliyunpan-v0.3.7-linux-amd64.zip; \
-    elif [ "$ARCH" = "aarch64" ]; then \
-        curl -L -o /app/aliyun-temp/aliyunpan.zip https://github.com/tickstep/aliyunpan/releases/download/v0.3.7/aliyunpan-v0.3.7-linux-arm64.zip; \
-    fi && \
-    unzip /app/aliyun-temp/aliyunpan.zip -d /app/aliyun-temp && \
-    mv /app/aliyun-temp/aliyunpan-*/aliyunpan /app/packages/app/resources/bin/aliyunpan && \
-    chmod +x /app/packages/app/resources/bin/aliyunpan && \
-    rm -rf /app/aliyun-temp
+# 复用已有镜像的 Linux 二进制依赖（上游 Release 资产已清空）
+COPY --from=prev-deps /app/bin /app/packages/app/resources/bin
 
 # ============================================
 # 目标1: 纯前端镜像
@@ -131,8 +108,8 @@ RUN apt-get update && \
     rm -rf /var/lib/apt/lists/*
 RUN ONNXRUNTIME_NODE_INSTALL_CUDA=skip npm install --force
 COPY --from=backend-build /app/docker/config.json ./
-COPY --from=backend-build /usr/local/share/fonts/NotoSansSC-Regular.ttf /usr/share/fonts/NotoSansSC-Regular.ttf
-COPY --from=backend-build /usr/local/share/fonts/NotoEmoji-Regular.ttf /usr/share/fonts/NotoEmoji-Regular.ttf
+COPY --from=prev-deps /usr/share/fonts/NotoSansSC-Regular.ttf /usr/share/fonts/NotoSansSC-Regular.ttf
+COPY --from=prev-deps /usr/share/fonts/NotoEmoji-Regular.ttf /usr/share/fonts/NotoEmoji-Regular.ttf
 RUN fc-cache -f
 
 COPY --from=base /app/docker/entrypoint.sh /entrypoint.sh
@@ -184,8 +161,8 @@ RUN apt-get update && \
     apt-get install -y caddy && \
     rm -rf /var/lib/apt/lists/*
 RUN cd /app/backend && ONNXRUNTIME_NODE_INSTALL_CUDA=skip npm install --force
-COPY --from=backend-build /usr/local/share/fonts/NotoSansSC-Regular.ttf /usr/share/fonts/NotoSansSC-Regular.ttf
-COPY --from=backend-build /usr/local/share/fonts/NotoEmoji-Regular.ttf /usr/share/fonts/NotoEmoji-Regular.ttf
+COPY --from=prev-deps /usr/share/fonts/NotoSansSC-Regular.ttf /usr/share/fonts/NotoSansSC-Regular.ttf
+COPY --from=prev-deps /usr/share/fonts/NotoEmoji-Regular.ttf /usr/share/fonts/NotoEmoji-Regular.ttf
 RUN fc-cache -f
 
 # 复制前端 (使用全栈模式构建的前端)
