@@ -126,6 +126,7 @@ export type UpdateRecorderArgs = Pick<
   | "videoFormat"
   | "recorderType"
   | "cookie"
+  | "cookiePool"
   | "proxy"
   | "doubleScreen"
   | "onlyAudio"
