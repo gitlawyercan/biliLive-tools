@@ -7,6 +7,15 @@ import { ChannelId, Message } from "./common.js";
 import { RecorderCache, RecorderCacheImpl, MemoryCacheStore } from "./cache.js";
 import { getBiliStatusInfoByRoomIds } from "./api.js";
 import {
+  LIMIT_STOP_REASON,
+  clearRecorder,
+  isExhausted,
+  onSegmentEnd,
+  onSegmentStart,
+  shouldProbeNow,
+  syncSession,
+} from "./maxDuration.js";
+import {
   RecorderCreateOpts,
   Recorder,
   SerializedRecorder,
@@ -88,6 +97,7 @@ const SHORT_RECORDING_REASON_BLACKLIST = new Set([
   "remove recorder",
   "直播间标题包含关键词",
   "标题变更分段",
+  LIMIT_STOP_REASON,
 ]);
 
 interface RecordAttempt {
@@ -297,13 +307,19 @@ export function createRecorderManager<
     providerId: string,
     providerConfig: Required<ProviderCheckConfig>,
   ) => {
-    const handleBatchQuery = async (obj: Record<string, boolean>) => {
-      for (const recorder of recorders
-        .filter((r) => !r.disableAutoCheck)
-        .filter((r) => r.providerId === "Bilibili")) {
+    const handleBatchQuery = async (
+      obj: Record<string, boolean>,
+      list: typeof needCheckRecorders,
+    ) => {
+      for (const recorder of list.filter((r) => !r.disableAutoCheck)) {
         const isLive = obj[recorder.channelId];
         // 如果是undefined，说明这个接口查不到相关信息，使用录制器内的再查一次
         if (isLive === true || isLive === undefined) {
+          // 单场录制时长上限：额度用尽后不再重复请求（手动开始不受此限）
+          if (isExhausted(recorder)) {
+            if (recorder.recordHandle) await recorder.recordHandle.stop(LIMIT_STOP_REASON);
+            if (!shouldProbeNow(recorder.id)) continue;
+          }
           await recorder.checkLiveStatusAndRecord({
             getSavePath(data) {
               return genSavePathFromRule(manager, recorder, data);
@@ -311,6 +327,13 @@ export function createRecorderManager<
             banLiveId: tempBanObj[recorder.channelId],
             streamRetryHint: getStreamRetryHint(recorder),
           });
+          if (recorder.liveInfo) {
+            syncSession({
+              recorderId: recorder.id,
+              liveId: recorder.liveInfo.liveId ?? "",
+              living: !!recorder.liveInfo.living,
+            });
+          }
         }
       }
     };
@@ -325,14 +348,18 @@ export function createRecorderManager<
 
     // Bilibili 批量查询特殊处理
     if (providerId === "Bilibili" && manager.biliBatchQuery) {
-      const biliNeedCheckRecorders = needCheckRecorders.filter((r) => r.recordHandle == null);
+      // 额度已用尽的房间不进入批量查询，留给 checkOnce 单独走探测闸门，
+      // 避免批量路径绕过「每场时长上限」。
+      const biliNeedCheckRecorders = needCheckRecorders.filter(
+        (r) => r.recordHandle == null && !isExhausted(r),
+      );
       // const biliRecordingRecorders = needCheckRecorders.filter((r) => r.recordHandle != null);
 
       const roomIds = biliNeedCheckRecorders.map((r) => r.channelId).map(Number);
       try {
         if (roomIds.length !== 0) {
           const biliStatus = await getBiliStatusInfoByRoomIds(roomIds);
-          threads.push(handleBatchQuery(biliStatus));
+          threads.push(handleBatchQuery(biliStatus, biliNeedCheckRecorders));
         }
       } catch (err) {
         manager.emit("error", { source: "getBiliStatusInfoByRoomIds", err });
@@ -350,6 +377,13 @@ export function createRecorderManager<
       const recorder = needCheckRecorders.shift();
       if (recorder == null) return;
 
+      // 单场录制时长上限：额度用尽后兜底停录并降频探测（自动检查才会走到这里，
+      // 手动「开始录制」不经过本函数，因此不受限制）。
+      if (isExhausted(recorder)) {
+        if (recorder.recordHandle) await recorder.recordHandle.stop(LIMIT_STOP_REASON);
+        if (!shouldProbeNow(recorder.id)) return;
+      }
+
       const banLiveId = tempBanObj[recorder.channelId];
       await recorder.checkLiveStatusAndRecord({
         getSavePath(data) {
@@ -358,6 +392,13 @@ export function createRecorderManager<
         banLiveId,
         streamRetryHint: getStreamRetryHint(recorder),
       });
+      if (recorder.liveInfo) {
+        syncSession({
+          recorderId: recorder.id,
+          liveId: recorder.liveInfo.liveId ?? "",
+          living: !!recorder.liveInfo.living,
+        });
+      }
     };
 
     threads.push(
@@ -421,6 +462,15 @@ export function createRecorderManager<
 
       recorder.on("RecordStart", (recordHandle) => {
         const liveId = recorder.liveInfo?.liveId;
+        // 单场录制时长上限：先同步场次边界（下播/换场重置，重启后恢复），
+        // 再按剩余额度装准点停止定时器。
+        syncSession({
+          recorderId: recorder.id,
+          liveId: liveId ?? "",
+          living: true,
+        });
+        onSegmentStart(recorder, recordHandle);
+
         recordAttempts.set(recordHandle.id, {
           recorderId: recorder.id,
           liveId,
@@ -474,6 +524,8 @@ export function createRecorderManager<
       );
       recorder.on("RecordStop", ({ recordHandle, reason }) => {
         const stoppedAt = Date.now();
+        // 单场录制时长上限：录制段结束，把本段实际时长累加进额度并写盘。
+        onSegmentEnd(recorder);
         recorder.appendTimeline?.({
           startTime: stoppedAt,
           text: reason ? `停止录制：${reason}` : "停止录制",
@@ -516,7 +568,9 @@ export function createRecorderManager<
         if (
           manager.recordRetryImmediately &&
           recorder?.liveInfo?.liveId &&
-          reason !== "manual stop"
+          reason !== "manual stop" &&
+          reason !== LIMIT_STOP_REASON &&
+          !isExhausted(recorder)
         ) {
           const key = `${recorder.channelId}-${recorder.liveInfo?.liveId}`;
           const recordStartTime = recorder.liveInfo?.recordStartTime.getTime() ?? 0;
@@ -593,6 +647,9 @@ export function createRecorderManager<
       recorder.recordHandle?.stop("remove recorder");
       this.recorders.splice(idx, 1);
 
+      // 单场录制时长上限：清理额度状态与落盘记录
+      clearRecorder(recorder.id);
+
       delete tempBanObj[recorder.channelId];
       // 清理该房间的 liveStart/chargeLive 去重标记，否则删除后重新添加同一场直播不会再次推送通知
       const keyPrefix = `${recorder.channelId}-`;
@@ -619,6 +676,14 @@ export function createRecorderManager<
       if (recorder.recordHandle != null) return;
       // 如果手动开启且需要判断限制时间，再时间限制内时，就不启动录制
       if (!ignoreDataLimit && isBetweenTimeRange(recorder.handleTime)) return;
+
+      // 单场录制时长上限：手动开始视为用户明确意图，重新授予完整额度
+      syncSession({
+        recorderId: recorder.id,
+        liveId: recorder.liveInfo?.liveId ?? "",
+        living: true,
+        isManualStart: true,
+      });
 
       await recorder.checkLiveStatusAndRecord({
         getSavePath(data) {

@@ -921,6 +921,8 @@ export const defaultRecordConfig: Omit<Recorder, "id"> = {
   handleTime: [null, null],
   debugLevel: "none",
   api: "web",
-  // 抖音单场录制时长上限（分钟），0 表示不限制
+  // 单场录制时长上限（分钟，全平台通用），0 表示不限制
+  maxRecordMinutes: 0,
+  // 旧版抖音专属字段，保留用于兼容历史配置
   douyinMaxRecordMinutes: 0,
 };

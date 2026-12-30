@@ -1,26 +1,24 @@
 /**
- * 抖音单场录制时长上限
+ * 单场录制时长上限（全平台通用）
  *
- * 需求：为每个抖音直播间单独设置「每场直播最多录多少分钟」。
+ * 需求：为每个直播间单独设置「每场直播最多录多少分钟」。
  *
  * 设计要点：
  * 1. 额度按「实际录制时长」累计，断流、重连的空闲时间不计入。
- *    之所以不用墙钟：抖音的 liveStartTime 是 new Date() 伪造的（见 stream.ts
- *    的 getInfo），每次调用都在变，无法作为本场起点。
  * 2. 场次边界由 liveId 判定 —— 换场次或下播即重置额度。
  * 3. 手动开始录制视为用户明确意图，重新授予完整额度。
  * 4. 额度用尽后本场不再录制。为避免空转请求，探测间隔放宽到
  *    PROBE_MIN_INTERVAL_MS；一旦探测到下播，状态被清除、闸门自动失效，
  *    检测间隔随即恢复到全局配置。
- * 5. 额度落盘持久化（douyin-quota-state.json，与 appConfig.json 同目录）：
+ * 5. 额度落盘持久化（quota-state.json，与 appConfig.json 同目录）：
  *    进程/容器意外重启后，内存额度丢失会导致同场次「满血重录」超出场次上限。
  *    现按录制周期写盘（段开始、录制中每 QUOTA_FLUSH_INTERVAL_MS、段结束），
  *    重启后同 liveId 恢复已录时长、只录剩余时间；换场次/下播/手动开始时清除。
  *    崩溃前最后不足一个写盘周期的时间可能未落盘，恢复后至多多录约 1 分钟。
+ *    兼容旧版抖音专属字段与旧持久化文件：douyinMaxRecordMinutes / douyin-quota-state.json。
  *
  *    存储目录经环境变量 BILILIVE_CONFIG_DIR 获取（shared 包初始化 appConfig
- *    时写入），本包不直接依赖 shared，避免跨包源码类型解析（arktype/strict
- *    上下文冲突会让 tsgo 编译失败）。
+ *    时写入），模块不直接依赖 shared。
  */
 
 import fs from "node:fs";
@@ -32,7 +30,7 @@ export const LIMIT_STOP_REASON = "达到单场录制时长上限";
 /**
  * 额度用尽后的探测间隔。
  *
- * 这段时间里主播还在播、但本场不会再录，若仍按全局间隔（抖音默认 60 秒）
+ * 这段时间里主播还在播、但本场不会再录，若仍按全局间隔（如抖音 60 秒）
  * 发请求会造成大量空转。放宽到 10 分钟可把 6 小时封锁窗口的请求量
  * 从约 360 次压到约 36 次。
  *
@@ -66,12 +64,14 @@ const lastProbeAt = new Map<string, number>();
 
 type QuotaRecorder = {
   id: string;
-  /** 抖音单场录制时长上限，单位分钟，0 表示不限制 */
+  /** 单场录制时长上限，单位分钟，0 表示不限制 */
+  maxRecordMinutes?: number;
+  /** 旧版抖音专属字段，兼容历史配置 */
   douyinMaxRecordMinutes?: number;
 };
 
 // ---------------------------------------------------------------------------
-// 额度持久化：与 appConfig.json 同目录的 douyin-quota-state.json
+// 额度持久化：与 appConfig.json 同目录的 quota-state.json
 // ---------------------------------------------------------------------------
 
 interface PersistedEntry {
@@ -88,15 +88,18 @@ let storeLoaded = false;
 function storeFilepath(): string | null {
   const configDir = process.env.BILILIVE_CONFIG_DIR;
   if (!configDir) return null;
+  return path.join(configDir, "quota-state.json");
+}
+
+/** 旧版抖音专属持久化文件（只读兼容） */
+function legacyStoreFilepath(): string | null {
+  const configDir = process.env.BILILIVE_CONFIG_DIR;
+  if (!configDir) return null;
   return path.join(configDir, "douyin-quota-state.json");
 }
 
-/** 惰性加载磁盘额度记录；文件缺失或损坏时按无历史处理（等同旧版满额行为） */
-function loadStore(): void {
-  if (storeLoaded) return;
-  storeLoaded = true;
-  const fp = storeFilepath();
-  if (!fp || !fs.existsSync(fp)) return;
+function readStoreFile(fp: string): boolean {
+  if (!fs.existsSync(fp)) return false;
   try {
     const raw = JSON.parse(fs.readFileSync(fp, "utf-8"));
     if (raw && typeof raw === "object") {
@@ -114,10 +117,22 @@ function loadStore(): void {
           });
         }
       }
+      return true;
     }
   } catch (error) {
-    console.warn(`[DouYin][maxDuration] 额度持久化文件读取失败，按无历史处理:`, error);
+    console.warn(`[maxDuration] 额度持久化文件读取失败:`, fp, error);
   }
+  return false;
+}
+
+/** 惰性加载磁盘额度记录；新文件不在时回退读取旧版抖音持久化文件 */
+function loadStore(): void {
+  if (storeLoaded) return;
+  storeLoaded = true;
+  const fp = storeFilepath();
+  if (fp && readStoreFile(fp)) return;
+  const legacy = legacyStoreFilepath();
+  if (legacy && legacy !== fp) readStoreFile(legacy);
 }
 
 /** 原子写盘（临时文件 + rename），失败只告警不影响内存额度 */
@@ -131,7 +146,7 @@ function writeStore(): void {
     fs.writeFileSync(tmp, JSON.stringify(obj));
     fs.renameSync(tmp, fp);
   } catch (error) {
-    console.warn(`[DouYin][maxDuration] 额度持久化写盘失败:`, error);
+    console.warn(`[maxDuration] 额度持久化写盘失败:`, error);
   }
 }
 
@@ -160,7 +175,8 @@ function removePersisted(recorderId: string): void {
 
 /** 把限制配置的「分钟」换算成毫秒上限；小于等于 0 或非法值表示不限制 */
 export function getLimitMs(recorder: QuotaRecorder): number {
-  const minutes = Number(recorder.douyinMaxRecordMinutes);
+  const raw = recorder.maxRecordMinutes ?? recorder.douyinMaxRecordMinutes;
+  const minutes = Number(raw);
   if (!Number.isFinite(minutes) || minutes <= 0) return 0;
   return minutes * 60 * 1000;
 }
@@ -283,17 +299,21 @@ export function syncSession(args: {
   }
 }
 
+type RecordHandleLike = {
+  id: string;
+  stop: (reason?: string) => Promise<void>;
+};
+
 /**
  * 录制段开始：记录本段起点，按剩余额度装一个精确停止定时器，
  * 并启动周期写盘（崩溃后可从最近一次快照恢复）。
  *
- * 定时器负责准点停止（毫秒级），checkLiveStatusAndRecord 里的兜底检查
+ * 定时器负责准点停止（毫秒级），巡检入口里的兜底检查
  * 用于应对定时器被系统挂起或节流的情况。
  */
 export function onSegmentStart(
-  recorder: QuotaRecorder & {
-    recordHandle?: { id: string; stop: (reason?: string) => Promise<void> } | null;
-  },
+  recorder: QuotaRecorder & { recordHandle?: RecordHandleLike | null },
+  recordHandle?: RecordHandleLike,
 ): void {
   const limitMs = getLimitMs(recorder);
   if (limitMs <= 0) return;
@@ -303,18 +323,20 @@ export function onSegmentStart(
 
   state.segmentStartAt = Date.now();
 
-  const handleId = recorder.recordHandle?.id;
-  if (!handleId) return;
+  const handle = recordHandle ?? recorder.recordHandle;
+  if (!handle) return;
 
   // 上一段的定时器已经无用，先清掉
   clearTimer(state);
 
   const remaining = limitMs - state.recordedMs;
   if (remaining <= 0) {
-    void recorder.recordHandle?.stop(LIMIT_STOP_REASON);
+    clearFlushTimer(state);
+    void handle.stop(LIMIT_STOP_REASON);
     return;
   }
 
+  const handleId = handle.id;
   state.timerOwnerHandleId = handleId;
   const timer = setTimeout(() => {
     const latest = states.get(recorder.id);
@@ -322,7 +344,7 @@ export function onSegmentStart(
     if (!latest || latest.timerOwnerHandleId !== handleId) return;
     latest.timer = null;
     latest.timerOwnerHandleId = null;
-    void recorder.recordHandle?.stop(LIMIT_STOP_REASON);
+    void handle.stop(LIMIT_STOP_REASON);
   }, remaining);
 
   // Node 环境下避免这个定时器拖住进程退出；其他环境无此方法

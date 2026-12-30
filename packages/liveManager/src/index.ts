@@ -9,6 +9,7 @@ import utils from "./utils.js";
 export * from "./common.js";
 export * from "./recorder.js";
 export * from "./manager.js";
+export * from "./maxDuration.js";
 export * from "./cache.js";
 export * from "./downloader/FFmpegDownloader.js";
 export { createDownloader } from "./downloader/index.js";

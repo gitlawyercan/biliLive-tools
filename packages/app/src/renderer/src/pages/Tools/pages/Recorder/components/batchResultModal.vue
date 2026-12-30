@@ -186,6 +186,10 @@ const applyGlobalDefaults = (data: Record<string, any>) => {
   if (!Array.isArray(data.noGlobalFollowFields)) data.noGlobalFollowFields = [];
   if (!Array.isArray(data.handleTime)) data.handleTime = [null, null];
   data.remarks = data.remarks ?? "";
+  // 单场录制时长上限（全平台通用）：独立字段，兼容旧版抖音专属字段
+  if (data.maxRecordMinutes === undefined) {
+    data.maxRecordMinutes = data.douyinMaxRecordMinutes ?? 0;
+  }
 };
 
 const initRows = () => {

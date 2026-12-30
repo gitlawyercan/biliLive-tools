@@ -520,23 +520,6 @@
             <n-form-item>
               <template #label>
                 <Tip
-                  text="单场时长上限"
-                  tip="本场直播最长录制时长，单位分钟（如 90 表示 1.5 小时）。<br/>录满后自动停止本场录制，下一场直播重新计算。<br/>留空或填 0 表示不限制。<br/><b>当前仅抖音平台生效</b>"
-                ></Tip>
-              </template>
-              <n-input-number
-                v-model:value="config.douyinMaxRecordMinutes"
-                :min="0"
-                :step="5"
-                :precision="0"
-                placeholder="不限制"
-                clearable
-                style="width: 180px"
-              />
-            </n-form-item>
-            <n-form-item>
-              <template #label>
-                <Tip
                   text="独立代理"
                   tip="该直播间单独使用的代理，例如 http://127.0.0.1:7890（HTTP/HTTPS）。<br/>不填则直连；多出口 IP 部署时可给不同直播间分配不同代理，分散节点风控。"
                 ></Tip>
@@ -814,6 +797,23 @@
 
             <n-form-item>
               <template #label>
+                <Tip
+                  text="单场时长上限"
+                  tip="本场直播最长录制时长，单位分钟（如 90 表示 1.5 小时）。<br/>录满后自动停止本场录制，下一场直播重新计算。<br/>留空或填 0 表示不限制。<br/><b>所有平台均生效</b>"
+                ></Tip>
+              </template>
+              <n-input-number
+                v-model:value="config.maxRecordMinutes"
+                :min="0"
+                :step="5"
+                :precision="0"
+                placeholder="不限制"
+                clearable
+                style="width: 180px"
+              />
+            </n-form-item>
+            <n-form-item>
+              <template #label>
                 <Tip text="展示权重" tip="值越大，UI显示越靠前"></Tip>
               </template>
               <n-input-number v-model:value="config.weight" min="1" step="1" style="width: 100%" />
@@ -1023,7 +1023,9 @@ const globalFieldsObj = ref<Record<NonNullable<Recorder["noGlobalFollowFields"]>
     useServerTimestamp: true,
     debugLevel: true,
     api: true,
-    // 抖音单场录制时长上限：固定为「独立字段」，即始终按房间自己的值走
+    // 单场录制时长上限（全平台通用）：固定为「独立字段」，即始终按房间自己的值走
+    maxRecordMinutes: false,
+    // 旧版抖音专属字段，保留键位以兼容历史 noGlobalFollowFields
     douyinMaxRecordMinutes: false,
   },
 );
@@ -1097,6 +1099,10 @@ const getRecordSetting = async () => {
   if (!config.value.weight) {
     config.value.weight = 10;
   }
+  // 兼容旧版抖音专属字段：未保存通用 maxRecordMinutes 时沿用旧值
+  if (config.value.maxRecordMinutes === undefined) {
+    config.value.maxRecordMinutes = config.value.douyinMaxRecordMinutes ?? 0;
+  }
   // 充电直播推送默认开启：旧录制器无该字段时按开启显示
   if (config.value.chargeLiveNotification === undefined) {
     config.value.chargeLiveNotification = true;
@@ -1162,6 +1168,7 @@ const initGlobalFields = () => {
     api: !(config.value?.noGlobalFollowFields ?? []).includes("api"),
     // 不做「跟随全局」推断：对新老房间都固定视为独立字段，
     // 避免存量配置缺这个键时被误判成跟随全局。
+    maxRecordMinutes: false,
     douyinMaxRecordMinutes: false,
   };
 };

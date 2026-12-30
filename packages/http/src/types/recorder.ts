@@ -136,6 +136,7 @@ export type UpdateRecorderArgs = Pick<
   | "debugLevel"
   | "api"
   | "cookieMode"
+  | "maxRecordMinutes"
   | "douyinMaxRecordMinutes"
 >;
 export type UpdateRecorderResp = ClientRecorder;

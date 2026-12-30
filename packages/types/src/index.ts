@@ -80,6 +80,7 @@ export const recorderNoGlobalFollowFields: Array<
   "proxy",
   "doubleScreen",
   "useServerTimestamp",
+  "maxRecordMinutes",
   "douyinMaxRecordMinutes",
 ];
 
@@ -586,9 +587,14 @@ export interface Recorder {
   /**分段时长，单位分钟 */
   segment?: string;
   /**
-   * 抖音单场录制时长上限，单位分钟。
+   * 单场录制时长上限，单位分钟（全平台通用）。
    * 小于等于 0 或留空表示不限制。
-   * 录满后本场不再录制，下场直播重新计算。当前仅抖音平台生效。
+   * 录满后本场不再录制，下场直播重新计算。
+   */
+  maxRecordMinutes?: number;
+  /**
+   * 旧版抖音专属单场录制时长上限，仅用于兼容历史配置，
+   * 新配置请使用 maxRecordMinutes。
    */
   douyinMaxRecordMinutes?: number;
   /** 账号 */

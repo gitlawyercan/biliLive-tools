@@ -62,17 +62,17 @@
             @update:value="(val: any) => setFollow('api', val)"
           />
         </div>
-        <div v-if="providerId === 'DouYin'" class="field">
+        <div class="field">
           <span class="field-label">单场时长(分)</span>
           <n-input-number
             size="small"
-            :value="row.data.douyinMaxRecordMinutes"
+            :value="row.data.maxRecordMinutes"
             :min="0"
             :step="5"
             :precision="0"
             placeholder="不限制"
             style="width: 100%"
-            @update:value="(val: any) => setFollow('douyinMaxRecordMinutes', val ?? 0)"
+            @update:value="(val: any) => setFollow('maxRecordMinutes', val ?? 0)"
           />
         </div>
       </div>
@@ -552,6 +552,7 @@ const FOLLOW_FIELDS = new Set([
   "saveCover",
   "convert2Mp4",
   "segment",
+  "maxRecordMinutes",
   "douyinMaxRecordMinutes",
   "videoFormat",
   "recorderType",

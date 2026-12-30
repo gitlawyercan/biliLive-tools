@@ -36,6 +36,14 @@
 
 # DIY 更新日志
 
+## 4.6.1（2026-12-30）单场录制时长上限升级为全平台通用
+
+- **统一实现**：将原 `DouYinRecorder` 专属的单场录制时长上限逻辑（`maxDuration.ts`）迁移到 `liveManager` 层，所有平台（B站、斗鱼、虎牙、抖音、快手、小红书、TikTok）统一生效。
+- **Manager 统一挂载**：`liveManager` 在 `RecordStart` / `RecordStop` 事件中累计实际录制时长并按剩余额度准点停止；在自动检查（`checkOnce` 与 B 站批量查询）前按额度做闸门与 10 分钟降频探测；手动「开始录制」会重新授予完整额度。
+- **配置字段**：新增通用字段 `maxRecordMinutes`（分钟，0 表示不限制）；兼容旧版 `douyinMaxRecordMinutes` / `douyinMaxRecordHours` 配置，老房间无需修改；持久化文件改为 `quota-state.json`，并兼容读取旧 `douyin-quota-state.json`。
+- **界面**：添加直播间与批量添加中的「单场时长上限（分）」不再只对抖音显示，对所有平台开放。
+- **修复**：`recordRetryImmediately` 在达到单场上限停止后不再立即重试；「达到单场录制时长上限」不再被判定为短录制而触发切换线路。
+
 ## 4.5.1-fix2（2026-12-29）修复视频合并目录选择与查看分组无反应
 
 - **Docker/Web 目录选择**：文件浏览器在文件、目录、保存模式下点击文件夹统一进入目录，进入目标文件夹后点「选择文件夹」确认当前目录；目录弹窗支持 `defaultPath` 初始定位；独立弹窗挂载补充 Pinia，避免 Web 模式下主题 Store 缺少实例导致异常。

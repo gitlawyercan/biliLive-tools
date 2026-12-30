@@ -245,6 +245,23 @@ export default class RecorderConfig {
       disableProvideCommentsWhenRecording = true;
     }
 
+    // 单场录制时长上限（分钟，全平台通用）。该字段在 noGlobalFollowFields 中，
+    // 因此 getValue 会返回本房间自己的值；未配置时兜底为 0（不限制）。
+    // 兼容旧版抖音专属字段 douyinMaxRecordMinutes 与更旧的小时字段
+    // douyinMaxRecordHours：依次回退旧值（小时 ×60 自动迁移）；
+    // 显式保存的 null/0 表示不限制，不做迁移。
+    const maxRecordMinutes = (() => {
+      const settingRecord = setting as unknown as Record<string, any>;
+      const value = getValue("maxRecordMinutes") ?? settingRecord.maxRecordMinutes;
+      if (value !== undefined && value !== null) return Number(value) || 0;
+      const legacyMinutes = getValue("douyinMaxRecordMinutes") ?? settingRecord.douyinMaxRecordMinutes;
+      if (legacyMinutes !== undefined && legacyMinutes !== null) return Number(legacyMinutes) || 0;
+      const legacyHours = Number(
+        getValue("douyinMaxRecordHours") ?? settingRecord.douyinMaxRecordHours,
+      );
+      return Number.isFinite(legacyHours) && legacyHours > 0 ? legacyHours * 60 : 0;
+    })();
+
     return {
       ...setting,
       quality: getValue("quality") ?? "highest",
@@ -256,19 +273,9 @@ export default class RecorderConfig {
       saveCover: getValue("saveCover") ?? false,
       convert2Mp4: getValue("convert2Mp4") ?? false,
       segment: getValue("segment") ?? 90,
-      // 抖音单场录制时长上限（分钟）。该字段在 noGlobalFollowFields 中，
-      // 因此 getValue 会返回本房间自己的值；未配置时兜底为 0（不限制）。
-      // 兼容旧版按「小时」存储的 douyinMaxRecordHours：仅在新字段不存在时
-      // 读旧值 ×60 自动迁移；显式保存的 null/0 表示不限制，不做迁移。
-      douyinMaxRecordMinutes: (() => {
-        const settingRecord = setting as unknown as Record<string, any>;
-        const value = getValue("douyinMaxRecordMinutes") ?? settingRecord.douyinMaxRecordMinutes;
-        if (value !== undefined && value !== null) return Number(value) || 0;
-        const legacyHours = Number(
-          getValue("douyinMaxRecordHours") ?? settingRecord.douyinMaxRecordHours,
-        );
-        return Number.isFinite(legacyHours) && legacyHours > 0 ? legacyHours * 60 : 0;
-      })(),
+      maxRecordMinutes,
+      // 旧字段兼容：继续返回同一个值，便于旧版客户端/旧缓存读取
+      douyinMaxRecordMinutes: maxRecordMinutes,
       uid: uid,
       qualityRetry: getValue("qualityRetry") ?? 0,
       videoFormat: getValue("videoFormat") ?? "auto",
