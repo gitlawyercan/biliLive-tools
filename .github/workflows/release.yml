@@ -70,9 +70,46 @@ jobs:
           restore-keys: |
             ${{ runner.os }}-electron-builder-cache-
 
-      - name: Install binary deps
-        if: runner.os != 'Windows'
-        run: pnpm run install:bin
+      - name: Prepare Linux binary deps from existing portable release
+        if: runner.os == 'Linux'
+        shell: bash
+        run: |
+          set -euo pipefail
+          url="https://github.com/gitlawyercan/biliLive-tools/releases/download/4.3.4-fix2/biliLive-tools-4.3.4-fix2-linux-x64.zip"
+          echo "Downloading binary deps from fork portable release: $url"
+          curl -L --fail --retry 3 --retry-delay 5 -o /tmp/bin-deps.zip "$url"
+          mkdir -p /tmp/bin-deps
+          unzip -q /tmp/bin-deps.zip -d /tmp/bin-deps
+          ffmpeg_bin="$(find /tmp/bin-deps -type f -name ffmpeg | head -n 1)"
+          if [ -z "$ffmpeg_bin" ]; then echo "ffmpeg not found in binary deps zip"; exit 1; fi
+          bin_src="$(dirname "$ffmpeg_bin")"
+          echo "bin source: $bin_src"
+          mkdir -p packages/app/resources/bin
+          cp -a "$bin_src/." packages/app/resources/bin/
+          find packages/app/resources/bin -maxdepth 1 -type f -exec chmod +x {} +
+          ls -la packages/app/resources/bin
+          rm -rf /tmp/bin-deps /tmp/bin-deps.zip
+
+      - name: Prepare macOS binary deps from existing portable release
+        if: runner.os == 'macOS'
+        shell: bash
+        run: |
+          set -euo pipefail
+          url="https://github.com/gitlawyercan/biliLive-tools/releases/download/4.3.4-fix2/biliLive-tools-4.3.4-fix2-mac-arm64.dmg"
+          echo "Downloading binary deps from fork portable release: $url"
+          curl -L --fail --retry 3 --retry-delay 5 -o /tmp/bin-deps.dmg "$url"
+          mnt="$(mktemp -d /tmp/bin-deps-mnt.XXXXXX)"
+          hdiutil attach /tmp/bin-deps.dmg -nobrowse -mountpoint "$mnt"
+          ffmpeg_bin="$(find "$mnt" -type f -name ffmpeg | head -n 1)"
+          if [ -z "$ffmpeg_bin" ]; then echo "ffmpeg not found in binary deps dmg"; exit 1; fi
+          bin_src="$(dirname "$ffmpeg_bin")"
+          echo "bin source: $bin_src"
+          mkdir -p packages/app/resources/bin
+          cp -R "$bin_src/." packages/app/resources/bin/
+          find packages/app/resources/bin -type f -exec chmod +x {} +
+          ls -la packages/app/resources/bin
+          hdiutil detach "$mnt" -force
+          rm -f /tmp/bin-deps.dmg
 
       - name: Prepare Windows binary deps from existing portable release
         if: runner.os == 'Windows'
