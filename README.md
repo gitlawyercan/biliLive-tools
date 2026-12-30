@@ -1,5 +1,7 @@
 # biliLive-tools
 
+> **公告：本人关注到上游作者因故不再维护代码，故暂停二创相关项目。**
+
 ![Downloads](https://img.shields.io/github/downloads/renmu123/biliLive-tools/total)
 
 这是一个直播的一站式工具，支持弹幕转换与视频压制并上传至B站，支持斗鱼、虎牙、B站、抖音、小红书、TikTok直播录制，支持[B站录播姬](https://github.com/BililiveRecorder)、[blrec](https://github.com/acgnhiki/blrec)、[DDTV](https://github.com/CHKZL/DDTV)、[oneliverec](https://www.oneliverec.cc/zh-cn/)的webhook。
