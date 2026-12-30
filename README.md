@@ -1,6 +1,6 @@
 # biliLive-tools
 
-> **公告：本人关注到上游作者因故不再维护代码，故暂停二创相关项目。**
+> **公告：本人关注到上游作者因故不再维护代码，决定停止相关二创相关项目，不再进行发版。**
 
 ![Downloads](https://img.shields.io/github/downloads/renmu123/biliLive-tools/total)
 
