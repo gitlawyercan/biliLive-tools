@@ -351,6 +351,60 @@
 
     <n-card size="small" :bordered="true" style="margin-bottom: 12px">
       <template #header>
+        <div style="display: flex; align-items: center; gap: 10px; flex-wrap: wrap">
+          <span>团播账号轮询（关注直播列表 → tuanboid.json）</span>
+          <span class="stat-sub">{{ tuanboStatusText }}</span>
+        </div>
+      </template>
+      <template #header-extra>
+        <div style="display: flex; align-items: center; gap: 8px; flex-wrap: wrap">
+          <n-button size="small" quaternary :loading="tuanboLoading" @click="loadTuanboPoll">
+            重新加载
+          </n-button>
+          <n-button size="small" :loading="tuanboRunning" @click="runTuanboNow">立即轮询</n-button>
+          <n-button size="small" type="primary" :loading="tuanboSaving" @click="saveTuanboPoll">
+            保存设置
+          </n-button>
+        </div>
+      </template>
+
+      <div style="display: flex; align-items: center; gap: 18px; flex-wrap: wrap; margin-bottom: 10px">
+        <div style="display: flex; align-items: center; gap: 8px">
+          <span class="stat-sub">启用轮询</span>
+          <n-switch v-model:value="tuanboForm.enabled" size="small" />
+        </div>
+        <div style="display: flex; align-items: center; gap: 8px">
+          <span class="stat-sub">轮询 Cookie</span>
+          <n-select
+            v-model:value="tuanboForm.cookie"
+            size="small"
+            style="width: 240px"
+            :options="tuanboCookieOptions"
+            placeholder="自动选择第一个启用账号"
+            clearable
+          />
+        </div>
+        <div style="display: flex; align-items: center; gap: 8px">
+          <span class="stat-sub">轮询间隔（秒）</span>
+          <n-input-number
+            v-model:value="tuanboForm.interval"
+            size="small"
+            :min="30"
+            :max="86400"
+            :step="30"
+            style="width: 140px"
+          />
+        </div>
+      </div>
+      <div class="stat-sub" style="margin-bottom: 4px">{{ tuanboDetailText }}</div>
+      <div class="stat-sub">
+        轮询用所选账号的登录 Cookie 拉取「关注页正在直播」列表，识别属于团播的账号并把团播主号写入数据目录的
+        tuanboid.json；间隔最小 30 秒。
+      </div>
+    </n-card>
+
+    <n-card size="small" :bordered="true" style="margin-bottom: 12px">
+      <template #header>
         <span>SecSDK 签名调试（x-secsdk-web-signature）</span>
       </template>
       <div class="sign-form">
@@ -796,9 +850,121 @@ const probePool = async () => {
   }
 };
 
+// ---------------------------------------------------------------------------
+// 团播账号轮询（关注直播列表 → tuanboid.json）
+// ---------------------------------------------------------------------------
+const tuanboForm = ref<{ enabled: boolean; cookie: string | null; interval: number }>({
+  enabled: false,
+  cookie: null,
+  interval: 300,
+});
+const tuanboState = ref<any>(null);
+const tuanboLoading = ref(false);
+const tuanboSaving = ref(false);
+const tuanboRunning = ref(false);
+
+const tuanboCookieOptions = computed(() =>
+  poolAccounts.value.map((row) => ({
+    label: `${row.name || row.id || "未命名"}${row.enabled ? "" : "（已停用）"}`,
+    value: row.name || row.id || "",
+  })),
+);
+
+const tuanboStatusText = computed(() => {
+  const st = tuanboState.value;
+  if (!st) return "尚未加载";
+  if (st.running) return "轮询进行中…";
+  if (st.lastRunAt) return `上次轮询 ${new Date(st.lastRunAt).toLocaleString()}`;
+  return "尚未运行";
+});
+
+const tuanboDetailText = computed(() => {
+  const st = tuanboState.value;
+  if (!st) return "";
+  const parts: string[] = [];
+  if (st.lastError) parts.push(`最近错误：${st.lastError}`);
+  const last = st.lastResult;
+  if (last) {
+    parts.push(
+      `关注直播 ${last.followedLive} 条 · 核对房间 ${last.roomsChecked} 个 · 发现团播 ${last.tuanboFound} 个（新增 ${last.newFound}）` +
+        (last.failedRooms?.length ? ` · 失败房间 ${last.failedRooms.length} 个` : ""),
+    );
+  }
+  if (st.lastAccount) parts.push(`轮询账号：${st.lastAccount}`);
+  if (st.file) parts.push(`文件：${st.file}`);
+  return parts.join("；");
+});
+
+const applyTuanboPayload = (payload: any) => {
+  if (payload?.config) {
+    tuanboForm.value = {
+      enabled: payload.config.enabled === true,
+      cookie: payload.config.cookie || null,
+      interval: payload.config.interval ?? 300,
+    };
+  }
+  if (payload?.state) tuanboState.value = payload.state;
+};
+
+const loadTuanboPoll = async () => {
+  tuanboLoading.value = true;
+  try {
+    const res = await douyinApi.getTuanboPoll();
+    applyTuanboPayload(res);
+  } catch (error) {
+    const message = error instanceof Error ? error.message : String(error);
+    notice.error({ title: `加载团播轮询配置失败：${message}`, duration: 3000 });
+  } finally {
+    tuanboLoading.value = false;
+  }
+};
+
+const saveTuanboPoll = async () => {
+  const interval = Number(tuanboForm.value.interval) || 300;
+  if (interval < 30 || interval > 86400) {
+    notice.warning({ title: "轮询间隔需在 30~86400 秒之间", duration: 2500 });
+    return;
+  }
+  tuanboSaving.value = true;
+  try {
+    const res = await douyinApi.saveTuanboPoll({
+      enabled: tuanboForm.value.enabled,
+      cookie: tuanboForm.value.cookie || "",
+      interval,
+    });
+    applyTuanboPayload(res);
+    notice.success({ title: "团播轮询设置已保存", duration: 2000 });
+  } catch (error) {
+    const message = error instanceof Error ? error.message : String(error);
+    notice.error({ title: message, duration: 3000 });
+  } finally {
+    tuanboSaving.value = false;
+  }
+};
+
+const runTuanboNow = async () => {
+  tuanboRunning.value = true;
+  try {
+    const res = await douyinApi.runTuanboPoll();
+    if (res.state) tuanboState.value = res.state;
+    const r = res.result;
+    notice.success({
+      title: `轮询完成：发现团播 ${r.tuanboFound} 个（新增 ${r.newFound}）`,
+      duration: 2500,
+    });
+    if (r.newFound > 0) await loadTuanboPoll();
+  } catch (error) {
+    const message = error instanceof Error ? error.message : String(error);
+    notice.error({ title: `轮询失败：${message}`, duration: 3500 });
+  } finally {
+    tuanboRunning.value = false;
+  }
+};
+
 onMounted(() => {
   void refresh();
   void loadPool();
+  void loadTuanboPoll();
   timer = setInterval(() => {
     if (autoRefresh.value) void refresh();
   }, 5000);

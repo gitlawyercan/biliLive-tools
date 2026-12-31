@@ -22,6 +22,12 @@ import {
   grabRoomMembers,
 } from "@bililive-tools/douyin-recorder/roomMembers.js";
 import type { CookiePoolEntry } from "@bililive-tools/douyin-recorder/cookiePool.js";
+import {
+  getTuanboPollConfig,
+  getTuanboPollRuntime,
+  runTuanboPollOnce,
+  saveTuanboPollConfig,
+} from "@biliLive-tools/shared/recorder/tuanboPoll.js";
 
 const router = new Router({
   prefix: "/douyin",
@@ -197,6 +203,74 @@ router.post("/secsdk/sign", async (ctx) => {
     ctx.body = { payload };
   } catch (error) {
     ctx.status = 400;
+    ctx.body = {
+      message: error instanceof Error ? error.message : String(error),
+    };
+  }
+});
+
+// ---------------------------------------------------------------------------
+// 抖音团播账号轮询（关注直播列表 → tuanboid.json）
+// ---------------------------------------------------------------------------
+
+/** 读取团播轮询配置与运行状态 */
+router.get("/tuanbo-poll", async (ctx) => {
+  ctx.body = {
+    payload: {
+      config: getTuanboPollConfig(),
+      state: getTuanboPollRuntime(),
+    },
+  };
+});
+
+/**
+ * 保存团播轮询配置：body { enabled?, cookie?, interval? }
+ * cookie 为账号池中的账号 id 或备注名；留空表示使用第一个启用账号
+ */
+router.post("/tuanbo-poll", async (ctx) => {
+  const body = (ctx.request.body ?? {}) as {
+    enabled?: unknown;
+    cookie?: unknown;
+    interval?: unknown;
+  };
+  const interval = Number(body.interval);
+  if (
+    body.interval !== undefined &&
+    (!Number.isFinite(interval) || interval < 30 || interval > 86400)
+  ) {
+    ctx.status = 400;
+    ctx.body = { message: "轮询间隔需为 30~86400 秒" };
+    return;
+  }
+  const config = saveTuanboPollConfig({
+    enabled: typeof body.enabled === "boolean" ? body.enabled : undefined,
+    cookie: typeof body.cookie === "string" ? body.cookie : undefined,
+    interval: body.interval !== undefined ? interval : undefined,
+  });
+  ctx.body = {
+    payload: {
+      config,
+      state: getTuanboPollRuntime(),
+    },
+  };
+});
+
+/** 立即执行一次团播轮询（不受间隔限制） */
+router.post("/tuanbo-poll/run", async (ctx) => {
+  try {
+    const result = await runTuanboPollOnce();
+    const { accounts: _accounts, ...summary } = result;
+    ctx.body = {
+      payload: {
+        result: {
+          ...summary,
+          roomCount: result.accounts.length,
+        },
+        state: getTuanboPollRuntime(),
+      },
+    };
+  } catch (error) {
+    ctx.status = 500;
     ctx.body = {
       message: error instanceof Error ? error.message : String(error),
     };

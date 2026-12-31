@@ -438,4 +438,57 @@ export const checkDouyuAccountLoop = async () => {
   }
 };
 
+/** 与下一次「整点前一分钟」（HH:59:00）相差的毫秒数 */
+export const msUntilNextHourMinusOne = (now: number = Date.now()): number => {
+  const current = new Date(now);
+  const target = new Date(now);
+  target.setMinutes(59, 0, 0);
+  if (target.getTime() <= current.getTime()) {
+    target.setHours(target.getHours() + 1, 59, 0, 0);
+  }
+  return Math.max(500, target.getTime() - current.getTime());
+};
+
+/**
+ * 强制刷新所有已保存斗鱼账号的 Cookie（忽略 4 天的新鲜度阈值）。
+ * 单个账号失败不影响其它账号，返回成功/失败数量。
+ */
+export const refreshAllDouyuUsers = async (): Promise<{ ok: number; failed: number }> => {
+  const uids = Object.keys(appConfig.get("douyuUser") || {});
+  let ok = 0;
+  let failed = 0;
+  for (const uid of uids) {
+    try {
+      const user = readDouyuUser(Number(uid));
+      if (!user) continue;
+      await refreshDouyuUser(user.uid);
+      ok++;
+    } catch {
+      failed++;
+      log.warn(`斗鱼账号 ${uid} Cookie 定时刷新失败，将在下次整点前重试`);
+    }
+  }
+  return { ok, failed };
+};
+
+/**
+ * 斗鱼 Cookie 自动更新：每天每个整点前一分钟（HH:59:00）刷新一次全部斗鱼账号 Cookie。
+ * 例如 19:59:00 触发 -> 下次 20:59:00。
+ */
+export const startDouyuCookieRefreshLoop = () => {
+  const delay = msUntilNextHourMinusOne();
+  setTimeout(async () => {
+    try {
+      const { ok, failed } = await refreshAllDouyuUsers();
+      if (ok > 0 || failed > 0) {
+        log.info(`斗鱼 Cookie 整点前自动更新完成：成功 ${ok} 个，失败 ${failed} 个`);
+      }
+    } catch {
+      log.warn("斗鱼 Cookie 整点前自动更新失败，将在下次整点前重试");
+    } finally {
+      startDouyuCookieRefreshLoop();
+    }
+  }, delay);
+};
+
 export type { DouyuLoginCookies };

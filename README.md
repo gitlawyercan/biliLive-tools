@@ -36,6 +36,14 @@
 
 # DIY 更新日志
 
+## 4.6.2（2026-12-31）抖音团播账号轮询 + 斗鱼 Cookie 整点前自动更新
+
+- **抖音团播账号轮询**：工具 → 抖音加固监控新增「团播账号轮询」卡片，可选择轮询使用的账号池 Cookie、设置轮询间隔（秒，最小 30，默认 300）并启停/立即轮询；轮询使用该账号登录 Cookie 调用抖音关注页「正在直播」列表（`webcast/feed/follow_top`），再按房间核对团播成员名单，识别出团播房间后把团播主号（`webRid`）、房间 id、标题与成员名单合并写入数据目录 `tuanboid.json`（保留历史 `firstSeenAt` / `lastSeenAt`）。
+- **新增接口**：`GET /douyin/tuanbo-poll`（配置与运行状态）、`POST /douyin/tuanbo-poll`（保存配置）、`POST /douyin/tuanbo-poll/run`（立即执行一次）。
+- **配置项**：`recorder.douyin.tuanboPollEnabled`、`tuanboPollCookie`（账号池账号 id 或备注名，留空取第一个启用账号）、`tuanboPollInterval`（秒）。
+- **斗鱼 Cookie 自动更新**：每天每个整点前一分钟（HH:59:00，例如 19:59:00）自动强制刷新所有已保存斗鱼账号的 Cookie，单个账号失败不影响其他账号，并在下次整点前重试。
+- **相关文件**：新增 `packages/DouYinRecorder/src/tuanboPoll.ts`、`packages/shared/src/recorder/tuanboPoll.ts`；修改 `packages/shared/src/recorder/douyu.ts`、`packages/shared/src/index.ts`、`packages/http/src/routes/douyin.ts`、前端 `DouyinGuard.vue` / `apis/douyin.ts`、配置默认值与类型。
+
 ## 4.6.1（2026-12-30）单场录制时长上限升级为全平台通用
 
 - **统一实现**：将原 `DouYinRecorder` 专属的单场录制时长上限逻辑（`maxDuration.ts`）迁移到 `liveManager` 层，所有平台（B站、斗鱼、虎牙、抖音、快手、小红书、TikTok）统一生效。

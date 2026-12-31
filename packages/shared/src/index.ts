@@ -10,7 +10,8 @@ import { DanmuPreset, VideoPreset, FFmpegPreset, SubtitleStylePreset } from "./p
 import { setFfmpegPath } from "./task/video.js";
 import logger, { initLogger, setLogLevel } from "./utils/log.js";
 import { migrateBiliUser, checkBiliAccountLoop } from "./task/bili.js";
-import { checkDouyuAccountLoop } from "./recorder/douyu.js";
+import { checkDouyuAccountLoop, startDouyuCookieRefreshLoop } from "./recorder/douyu.js";
+import { startTuanboPollLoop } from "./recorder/tuanboPoll.js";
 import BiliCheckQueue from "./task/BiliCheckQueue.js";
 import { createInterval as checkSubLoop } from "./video/videoSub.js";
 import { check as checkVirtualRecordLoop } from "./task/virtualRecord.js";
@@ -81,6 +82,8 @@ const init = async (config: GlobalConfig) => {
     commentQueue.checkLoop();
     checkBiliAccountLoop();
     void checkDouyuAccountLoop();
+    startDouyuCookieRefreshLoop();
+    startTuanboPollLoop();
     checkDiskSpaceLoop();
     checkSubLoop();
     checkVirtualRecordLoop();

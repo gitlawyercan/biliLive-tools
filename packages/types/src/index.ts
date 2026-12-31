@@ -444,6 +444,12 @@ interface DouyinRecorderConfig extends RecorderCheckConfig {
   api: "web" | "webHTML" | "mobile" | "userHTML" | "balance" | "random";
   /** 抖音独立代理（按房间/全局） */
   proxy?: string;
+  /** 抖音团播账号轮询：是否开启 */
+  tuanboPollEnabled?: boolean;
+  /** 抖音团播账号轮询使用的 Cookie（账号池账号 id 或备注名，留空取第一个启用账号） */
+  tuanboPollCookie?: string;
+  /** 抖音团播账号轮询间隔（秒，最小 30，默认 300） */
+  tuanboPollInterval?: number;
 }
 
 interface XhsRecorderConfig extends RecorderCheckConfig {

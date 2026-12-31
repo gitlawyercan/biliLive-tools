@@ -119,6 +119,78 @@ const signSecSdk = async (payload: DouyinSecSdkSignPayload): Promise<DouyinSecSd
   return res.data.payload;
 };
 
+/**
+ * 抖音团播轮询：配置与运行状态
+ */
+export interface DouyinTuanboPollConfig {
+  enabled: boolean;
+  cookie: string;
+  interval: number;
+}
+
+export interface DouyinTuanboPollState {
+  running?: boolean;
+  lastRunAt?: number;
+  lastError?: string;
+  lastAccount?: string;
+  lastResult?: {
+    file: string;
+    followedLive: number;
+    roomsChecked: number;
+    tuanboFound: number;
+    newFound: number;
+    failedRooms: string[];
+  };
+  file?: string;
+  config?: DouyinTuanboPollConfig;
+}
+
+export interface DouyinTuanboPollPayload {
+  config: DouyinTuanboPollConfig;
+  state: DouyinTuanboPollState;
+}
+
+/**
+ * 读取团播轮询配置与状态
+ */
+const getTuanboPoll = async (): Promise<DouyinTuanboPollPayload> => {
+  const res = await request.get(`/douyin/tuanbo-poll`);
+  return res.data.payload;
+};
+
+/**
+ * 保存团播轮询配置（cookie 为账号池账号 id/备注名；留空自动取第一个启用账号）
+ */
+const saveTuanboPoll = async (payload: {
+  enabled?: boolean;
+  cookie?: string;
+  interval?: number;
+}): Promise<DouyinTuanboPollPayload> => {
+  const res = await request.post(`/douyin/tuanbo-poll`, payload);
+  return res.data.payload;
+};
+
+/**
+ * 立即执行一次团播轮询
+ */
+const runTuanboPoll = async (): Promise<{
+  result: {
+    at: string;
+    file: string;
+    account?: string;
+    followedLive: number;
+    roomsChecked: number;
+    tuanboFound: number;
+    newFound: number;
+    failedRooms: string[];
+    roomCount: number;
+  };
+  state: DouyinTuanboPollState;
+}> => {
+  const res = await request.post(`/douyin/tuanbo-poll/run`, {});
+  return res.data.payload;
+};
+
 export default {
   getStatus,
   getMetrics,
@@ -128,4 +200,7 @@ export default {
   resetCookiePool,
   probeCookiePool,
   signSecSdk,
+  getTuanboPoll,
+  saveTuanboPoll,
+  runTuanboPoll,
 };
