@@ -107,6 +107,30 @@ importers:
         specifier: ^4.1.9
         version: 4.1.9(@types/node@24.7.2)(@vitest/coverage-istanbul@4.1.9)(vite@8.3.0(@types/node@24.7.2)(jiti@2.7.0)(less@4.2.1)(tsx@4.19.2)(yaml@2.8.2))
 
+  packages/bili-api:
+    dependencies:
+      '@bufbuild/protobuf':
+        specifier: 2.13.0
+        version: 2.13.0
+      '@renmu/throttle':
+        specifier: 1.0.3
+        version: 1.0.3
+      axios:
+        specifier: 1.15.0
+        version: 1.15.0
+      axios-retry:
+        specifier: 4.5.0
+        version: 4.5.0(axios@1.15.0)
+      fast-xml-parser:
+        specifier: 4.5.0
+        version: 4.5.0
+      p-queue:
+        specifier: 8.1.0
+        version: 8.1.0
+      tiny-typed-emitter:
+        specifier: 2.1.0
+        version: 2.1.0
+
   packages/BilibiliRecorder:
     dependencies:
       '@bililive-tools/manager':
@@ -592,8 +616,8 @@ importers:
         specifier: ^14.0.0
         version: 14.0.0
       '@renmu/bili-api':
-        specifier: 2.15.4
-        version: 2.15.4
+        specifier: workspace:*
+        version: link:../bili-api
       awilix:
         specifier: ^11.0.4
         version: 11.0.4
@@ -723,8 +747,8 @@ importers:
         specifier: 1.8.0
         version: 1.8.0
       '@renmu/bili-api':
-        specifier: 2.15.4
-        version: 2.15.4
+        specifier: workspace:*
+        version: link:../bili-api
       '@renmu/fluent-ffmpeg':
         specifier: 2.3.3
         version: 2.3.3
@@ -836,8 +860,8 @@ importers:
         version: 2.1.2
     devDependencies:
       '@renmu/bili-api':
-        specifier: 2.15.4
-        version: 2.15.4
+        specifier: workspace:*
+        version: link:../bili-api
 
 packages:
 
@@ -1502,10 +1526,6 @@ packages:
 
   '@protobufjs/utf8@1.1.0':
     resolution: {integrity: sha512-Vvn3zZrhQZkkBE8LSuW3em98c0FwgO4nxzv6OdSxPKJIEKY2bGbHn+mhGIPerzI4twdxaP8/0+06HBpwf345Lw==}
-
-  '@renmu/bili-api@2.15.4':
-    resolution: {integrity: sha512-hrCOwwkWEWucsYhWMbmXHPUkZUB0MJIULdGrnff2YeZMqEVHO+bPeTUG+dZD09H2Wlw+EToFTmDomSqiqS8rvQ==}
-    engines: {node: '>=18'}
 
   '@renmu/fluent-ffmpeg@2.3.3':
     resolution: {integrity: sha512-qQfknYSshHtZxrJdRQy8/+JJcdN7GAcx6zO6KzPvJBjm2uU9PbjK62qPukJT28DlWzgnIH/yqdrTPOmmLJsHag==}
@@ -7067,19 +7087,6 @@ snapshots:
   '@protobufjs/pool@1.1.0': {}
 
   '@protobufjs/utf8@1.1.0': {}
-
-  '@renmu/bili-api@2.15.4':
-    dependencies:
-      '@bufbuild/protobuf': 2.13.0
-      '@renmu/throttle': 1.0.3
-      axios: 1.15.0
-      axios-retry: 4.5.0(axios@1.15.0)
-      fast-xml-parser: 4.5.0
-      p-queue: 8.1.0
-      tiny-typed-emitter: 2.1.0
-    transitivePeerDependencies:
-      - debug
-      - supports-color
 
   '@renmu/fluent-ffmpeg@2.3.3':
     dependencies:

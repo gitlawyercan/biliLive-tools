@@ -18,7 +18,7 @@
     </n-space>
   </n-card>
   <a
-    href="https://github.com/renmu123/biliLive-tools"
+    href="https://github.com/gitlawyercan/biliLive-tools"
     target="_blank"
     class="github-corner"
     aria-label="View source on Github"

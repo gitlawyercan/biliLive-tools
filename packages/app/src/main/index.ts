@@ -541,7 +541,7 @@ function createMenu(): void {
                 buttons: ["取消", "确认"],
               });
               if (confirm.response === 1) {
-                shell.openExternal("https://github.com/renmu123/biliLive-tools/releases");
+                shell.openExternal("https://github.com/gitlawyercan/biliLive-tools/releases");
               }
             }
           },
@@ -958,22 +958,25 @@ const setMenuBarVisible = (_event: IpcMainInvokeEvent, visible: boolean) => {
 
 const checkUpdate = async () => {
   await app.whenReady();
+  // 上游 renmu123 已删库，master/package.json 不可用且 fork 的 master 分支停留在旧版本；
+  // 改用 fork 仓库最新 Release 的 tag 比对版本
   const res = await net.fetch(
-    "https://githubraw.irenmu.com/renmu123/biliLive-tools/master/package.json",
+    "https://api.github.com/repos/gitlawyercan/biliLive-tools/releases/latest",
+    { headers: { "User-Agent": "biliLive-tools" } },
   );
   const data = await res.json();
-  const latestVersion = data.version;
+  const latestVersion = String(data?.tag_name ?? "")
+    .trim()
+    .replace(/^v/i, "");
   const version = app.getVersion();
 
-  if (semver.gt(latestVersion, version)) {
+  if (latestVersion && semver.gt(latestVersion, version)) {
     const confirm = await dialog.showMessageBox(mainWin, {
       message: "检测到有新版本，是否前往下载？",
-      buttons: ["取消", "备用", "确认"],
+      buttons: ["取消", "确认"],
     });
-    if (confirm.response === 2) {
-      shell.openExternal("https://github.com/renmu123/biliLive-tools/releases");
-    } else if (confirm.response === 1) {
-      shell.openExternal("https://pan.quark.cn/s/6da253a1ecb8");
+    if (confirm.response === 1) {
+      shell.openExternal("https://github.com/gitlawyercan/biliLive-tools/releases");
     }
     return false;
   }
@@ -996,7 +999,7 @@ const manualCheckUpdate = async () => {
       buttons: ["取消", "确认"],
     });
     if (confirm.response === 1) {
-      shell.openExternal("https://github.com/renmu123/biliLive-tools/releases");
+      shell.openExternal("https://github.com/gitlawyercan/biliLive-tools/releases");
     }
   }
 };

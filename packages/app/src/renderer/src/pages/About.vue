@@ -14,15 +14,18 @@
     </p>
     <p>
       项目地址：<a
-        href="https://github.com/renmu123/biliLive-tools"
+        href="https://github.com/gitlawyercan/biliLive-tools"
         class="external"
         target="_blank"
         >biliLive-tools</a
       >
     </p>
     <p>
-      备用下载地址：<a href="https://pan.quark.cn/s/6da253a1ecb8" class="external" target="_blank"
-        >夸克网盘</a
+      下载地址：<a
+        href="https://github.com/gitlawyercan/biliLive-tools/releases"
+        class="external"
+        target="_blank"
+        >GitHub Releases</a
       >
     </p>
     <p>
@@ -57,17 +60,17 @@
     </p>
     <p>
       更新历史：<a
-        href="https://github.com/renmu123/biliLive-tools/blob/master/CHANGELOG.md"
+        href="https://github.com/gitlawyercan/biliLive-tools/blob/master/CHANGELOG.md"
         class="external"
         target="_blank"
-        >https://github.com/renmu123/biliLive-tools/blob/master/CHANGELOG.md</a
+        >https://github.com/gitlawyercan/biliLive-tools/blob/master/CHANGELOG.md</a
       >
     </p>
 
     <p>QQ交流群：872011161</p>
     <p>
       反馈：如果遇到bug，请在设置中将"log等级"调整至debug模式，并进行复现，之后在<a
-        href="https://github.com/renmu123/biliLive-tools/issues"
+        href="https://github.com/gitlawyercan/biliLive-tools/issues"
         class="external"
         target="_blank"
         >issues</a

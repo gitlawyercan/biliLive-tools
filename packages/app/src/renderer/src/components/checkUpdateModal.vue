@@ -128,7 +128,7 @@ const openBackupUrl = () => {
 
 // 打开GitHub
 const openGitHub = () => {
-  const githubUrl = "https://github.com/renmu123/biliLive-tools/releases";
+  const githubUrl = "https://github.com/gitlawyercan/biliLive-tools/releases";
   if (window.isWeb) {
     window.open(githubUrl, "_blank");
   } else {
