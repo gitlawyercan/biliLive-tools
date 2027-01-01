@@ -1,6 +1,6 @@
 {
   "name": "@biliLive-tools/shared",
-  "version": "4.6.2-fix1",
+  "version": "4.6.2-fix2",
   "type": "module",
   "description": "",
   "main": "./lib/index.js",

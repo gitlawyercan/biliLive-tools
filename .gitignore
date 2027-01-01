@@ -18,3 +18,7 @@ docs/.vitepress/cache
 docs/.vitepress/.temp
 
 .DS_Store
+
+# vendored 包的预编译产物必须入库（根 dist 忽略规则的例外）
+!packages/bili-api/dist
+!packages/bili-api/dist/**
