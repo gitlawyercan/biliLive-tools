@@ -285,6 +285,8 @@ export interface Recorder<E extends AnyObject = UnknownObject>
     living: boolean;
     liveStartTime: Date;
     area: string;
+    /** 当前场次标识（各平台 getInfo 均有返回，用于额度恢复时判定是否换场） */
+    liveId?: string;
   }>;
   getStream: (
     this: Recorder<E>,

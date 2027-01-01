@@ -299,6 +299,26 @@ export function createRecorderManager<
     } as const;
   };
 
+  // 单场录制时长上限：额度用尽后的状态探测。
+  // 只查询直播状态判断本场是否结束（下播后额度状态清除、恢复常规检测），
+  // 绝不调用 checkLiveStatusAndRecord —— 后者在额度已满时仍会先启动录制再被
+  // onSegmentStart 立即停掉：既产生空文件，又会因 ffmpeg 异步 spawn 竞态留下
+  // 孤儿进程一直写盘（表现为 WebUI 不在直播但后台仍在录）。
+  const probeExhaustedRecorder = async (recorder: Recorder<E>) => {
+    try {
+      const info = await recorder.getLiveInfo();
+      // 带上探测到的 liveId：换场后 syncSession 会重置额度、恢复正常检查；
+      // 下播则清空额度状态并删除落盘记录，等下一场重新开始。
+      syncSession({
+        recorderId: recorder.id,
+        liveId: info.liveId ?? recorder.liveInfo?.liveId ?? "",
+        living: !!info.living,
+      });
+    } catch (err) {
+      manager.emit("error", { source: "probeExhaustedRecorder", err });
+    }
+  };
+
   // 存储每个 provider 的 timer，key 为 providerId
   const checkLoopTimers = new Map<string, NodeJS.Timeout>();
 
@@ -319,6 +339,9 @@ export function createRecorderManager<
           if (isExhausted(recorder)) {
             if (recorder.recordHandle) await recorder.recordHandle.stop(LIMIT_STOP_REASON);
             if (!shouldProbeNow(recorder.id)) continue;
+            // 探测只查直播状态，绝不重新开录
+            await probeExhaustedRecorder(recorder);
+            continue;
           }
           await recorder.checkLiveStatusAndRecord({
             getSavePath(data) {
@@ -382,6 +405,9 @@ export function createRecorderManager<
       if (isExhausted(recorder)) {
         if (recorder.recordHandle) await recorder.recordHandle.stop(LIMIT_STOP_REASON);
         if (!shouldProbeNow(recorder.id)) return;
+        // 探测只查直播状态，绝不重新开录
+        await probeExhaustedRecorder(recorder);
+        return;
       }
 
       const banLiveId = tempBanObj[recorder.channelId];

@@ -214,11 +214,28 @@ export function getRecordedMs(recorderId: string): number {
   return states.get(recorderId)?.recordedMs ?? 0;
 }
 
-/** 本场额度是否已用尽。未配置上限时恒为 false */
-export function isExhausted(recorder: QuotaRecorder): boolean {
+/**
+ * 本场额度是否已用尽。未配置上限时恒为 false。
+ *
+ * 进程/容器重启后内存状态为空，此时回退读取落盘额度：若同场次已录满，
+ * 重启后的首轮检查就必须判定为用尽，否则会先开录再被 onSegmentStart 立即停掉
+ * （空文件 + ffmpeg 异步 spawn 竞态）。若落盘场次与当前 liveInfo 场次不同，
+ * 视为换场未用尽，等探测同步场次后按新场次重新计算。
+ */
+export function isExhausted(
+  recorder: QuotaRecorder & { liveInfo?: { liveId?: string } },
+): boolean {
   const limitMs = getLimitMs(recorder);
   if (limitMs <= 0) return false;
-  return getRecordedMs(recorder.id) >= limitMs;
+  const state = states.get(recorder.id);
+  if (state) return state.recordedMs >= limitMs;
+
+  loadStore();
+  const saved = persisted.get(recorder.id);
+  if (!saved || saved.recordedMs < limitMs) return false;
+  const currentLiveId = recorder.liveInfo?.liveId;
+  if (currentLiveId && saved.liveId && saved.liveId !== currentLiveId) return false;
+  return true;
 }
 
 /**
@@ -285,6 +302,8 @@ export function syncSession(args: {
       const restored = resetState(recorderId, liveId);
       restored.recordedMs = saved.recordedMs;
     } else {
+      // 换场或落盘记录已不在当前场次：清理旧场次的落盘额度，按新场次从零开始
+      if (saved) removePersisted(recorderId);
       resetState(recorderId, liveId);
     }
     return;
@@ -323,16 +342,29 @@ export function onSegmentStart(
 
   state.segmentStartAt = Date.now();
 
-  const handle = recordHandle ?? recorder.recordHandle;
-  if (!handle) return;
-
   // 上一段的定时器已经无用，先清掉
   clearTimer(state);
 
+  const handle = recordHandle ?? recorder.recordHandle;
   const remaining = limitMs - state.recordedMs;
   if (remaining <= 0) {
     clearFlushTimer(state);
-    void handle.stop(LIMIT_STOP_REASON);
+    if (handle) {
+      try {
+        void Promise.resolve(handle.stop(LIMIT_STOP_REASON)).catch(() => {});
+      } catch {
+        // 停止失败不影响记账：巡检入口会再次拦截
+      }
+    } else {
+      // 没有 handle 时无法立即停止，取消本段计时避免把超额时间继续记入额度
+      state.segmentStartAt = null;
+    }
+    return;
+  }
+
+  if (!handle) {
+    // 无句柄时不装定时器；巡检入口仍会兜底停止
+    state.timerOwnerHandleId = null;
     return;
   }
 

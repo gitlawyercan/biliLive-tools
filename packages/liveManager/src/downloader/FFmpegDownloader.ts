@@ -10,6 +10,8 @@ import type { VideoFormat } from "../index.js";
 export class FFmpegDownloader extends EventEmitter implements IDownloader {
   public type = "ffmpeg" as const;
   private command: ReturnType<typeof createFFMPEGBuilder>;
+  /** 是否已请求停止：用于拦截 fluent-ffmpeg 异步 spawn 竞态产生的孤儿进程 */
+  private stopRequested = false;
   private streamManager: StreamManager;
   private timeoutChecker: ReturnType<typeof utils.createTimeoutChecker>;
   readonly hasSegment: boolean;
@@ -155,6 +157,18 @@ export class FFmpegDownloader extends EventEmitter implements IDownloader {
         }
       })
       .on("stderr", this.timeoutChecker?.update);
+    // fluent-ffmpeg 的 run() 是异步启动（先 _prepare 再 spawn）：若 stop() 发生在
+    // spawn 之前，command.kill() 会因 ffmpegProc 尚不存在而静默失效，随后进程照常
+    // 启动成为持续写盘的孤儿 ffmpeg（recorder 已 idle，文件却一直增长）。
+    // 在进程真正启动时补杀，彻底消除这一竞态。
+    command.on("start", () => {
+      if (!this.stopRequested) return;
+      try {
+        this.command.kill("SIGKILL");
+      } catch (err) {
+        this.emit("DebugLog", { type: "error", text: `stop pending ffmpeg: ${String(err)}` });
+      }
+    });
     return command;
   }
   buildOutputOptions() {
@@ -206,6 +220,7 @@ export class FFmpegDownloader extends EventEmitter implements IDownloader {
   }
 
   public run() {
+    if (this.stopRequested) return;
     this.command.run();
   }
 
@@ -214,6 +229,7 @@ export class FFmpegDownloader extends EventEmitter implements IDownloader {
   }
 
   public async stop() {
+    this.stopRequested = true;
     this.timeoutChecker.stop();
     try {
       // ts文件使用write("q")需要十来秒进行处理，直接中断，其他格式使用sigint会导致缺少数据

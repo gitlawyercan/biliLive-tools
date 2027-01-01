@@ -36,6 +36,15 @@
 
 # DIY 更新日志
 
+## 4.6.3（2027-01-01）修复单场录制时长上限到点停录后残留录制进程
+
+- **原因**：4.6.1 把单场时长上限迁到通用层后，额度用尽时仅在检查入口做一次 10 分钟降频探测的闸门，探测到期仍会走完整的 `checkLiveStatusAndRecord`（取流 → 启动下载器 → 开录）；随后 `RecordStart` 事件的 `onSegmentStart` 发现额度为 0 立刻调用 `handle.stop()`，但此时 fluent-ffmpeg 尚未真正 spawn 进程，`kill` 静默失效，随后启动的 ffmpeg 成为无人管理的孤儿进程继续写盘（WebUI 显示空闲、后台一直录）。同时 `isExhausted` 只查内存状态，容器/进程重启后额度状态从内存丢失，已录满的场次会被放行开录后再立刻停掉，命中上述竞态。
+- **额度探测只查状态**：`liveManager` 在额度用尽后的探测改为调用 `recorder.getLiveInfo()` 并 `syncSession`，不再进入开录流程；`getLiveInfo` 返回类型补上可选 `liveId`，换场后自动重置额度、下播则清空落盘记录。
+- **冷启动恢复**：`isExhausted` 在内存无状态时回退读取落盘的 `quota-state.json`（校验 `liveId`，换场才视为新场），重启后已录满的场次不会重新开录。
+- **停止竞态防护**：`FFmpegDownloader` 增加 `stopRequested` 标记，`run()` 前置拦截、并在 fluent-ffmpeg `start` 事件里补杀已请求停止的进程，彻底消除 stop 早于 spawn 导致的孤儿 ffmpeg。
+- **记账保护**：`onSegmentStart` 在无句柄或停止调用异常时不再把超额时间记入额度。
+- **相关文件**：`packages/liveManager/src/maxDuration.ts`、`packages/liveManager/src/manager.ts`、`packages/liveManager/src/recorder.ts`、`packages/liveManager/src/downloader/FFmpegDownloader.ts`。
+
 ## 4.6.2（2026-12-31）抖音团播账号轮询 + 斗鱼 Cookie 整点前自动更新
 
 - **抖音团播账号轮询**：工具 → 抖音加固监控新增「团播账号轮询」卡片，可选择轮询使用的账号池 Cookie、设置轮询间隔（秒，最小 30，默认 300）并启停/立即轮询；轮询使用该账号登录 Cookie 调用抖音关注页「正在直播」列表（`webcast/feed/follow_top`），再按房间核对团播成员名单，识别出团播房间后把团播主号（`webRid`）、房间 id、标题与成员名单合并写入数据目录 `tuanboid.json`（保留历史 `firstSeenAt` / `lastSeenAt`）。
